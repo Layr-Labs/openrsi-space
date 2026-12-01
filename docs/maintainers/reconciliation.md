@@ -37,5 +37,7 @@ production behavior from `3860f0b194afcce7d3c3455cfddfdc222bf7ab7b` onto dev
   project and installed-package checks.
 
 Deployments still select their own server, runtime pins and funding configuration.
+The production client retains its benchmark workflow endpoint and historical
+`verification.json`; these environment-specific files are not copied from dev.
 Reconciling source does not deploy services, publish problems or enable Mac
 attestation. Run `make check` before proposing either repository update.
