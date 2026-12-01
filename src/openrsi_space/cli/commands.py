@@ -313,7 +313,10 @@ def remote_command(args, state):
 def dispatch(args):
     state = Path(args.state).expanduser().resolve()
     try:
-        if args.command == 'journey':
+        if args.command == "mac":
+            from openrsi_space.integrations.mac import run
+            return run(args, state)
+        elif args.command == 'journey':
             from openrsi_space.journey import status
             result = status(state, local_run=getattr(args, 'local_run', None),
                             evaluation=getattr(args, 'evaluation', None),

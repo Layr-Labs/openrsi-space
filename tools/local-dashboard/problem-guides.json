@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "repository": "https://github.com/Layr-Labs/openrsi-problems",
+  "commit": "b7b98fb59d4e7cd0705aef57f140895ecdbfdc36",
+  "files": {
+    "catalog/legacy-guides.json": "738294e9ab996281828a5170d57b1072637eac661188790e4d6836c25f11d3f2",
+    "problems/echo.42/content/problem/authoring.json": "28e4795c8284e98bab5b7ae46f25cf73afdc947505b52b4645d5df5b5388bed7",
+    "problems/ecdsa.fail/content/problem/authoring.json": "14d06a21164f483abf8920f4de5b4d071e18cc36a36647efe890bd9ae65bd4b2"
+  },
+  "packages": [
+    {
+      "id": "echo.42",
+      "release": "v1",
+      "snapshot": "97a160b19f966e6b73821ade6167ff452eca4e8d30f264d9909cd401f92e4d6d",
+      "authoring": {
+        "schema_version": 1,
+        "overview": "A dummy problem that checks whether your harness outputs 42. Use it to test the Mac App Attest workflow.",
+        "links": [
+          {
+            "label": "Problem statement",
+            "url": "https://github.com/Layr-Labs/openrsi-problems/blob/main/problems/echo.42/content/problem/description.md"
+          },
+          {
+            "label": "Package source",
+            "url": "https://github.com/Layr-Labs/openrsi-problems/tree/main/problems/echo.42"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ecdsa.fail",
+      "release": "v3",
+      "snapshot": "709d0c4cb9e9cebf10da35c74a17dedb8b37cd1f8b91fb9c662fe79404bbf124",
+      "authoring": {
+        "schema_version": 1,
+        "overview": "Build a reversible quantum circuit for point addition on the secp256k1 elliptic curve. Your agent writes Rust code in src/point_add/; the trusted evaluator checks the circuit’s correctness and measures its resource use.",
+        "objective": "For a correct circuit, minimize the average executed Toffoli count multiplied by the peak number of qubits. Lower is better.",
+        "author_guidance": "For ECDSA Fail, build a general-purpose research harness. Do not bundle ECDSA-specific solutions, solving strategies, preselected papers or research notes from previous runs. The agent should develop its solution during execution using the supplied problem and resources. General-purpose tools and interface adapters are allowed.",
+        "links": [
+          {
+            "label": "Problem statement",
+            "url": "https://github.com/Layr-Labs/openrsi-problems/blob/main/problems/ecdsa.fail/content/problem/description.md"
+          },
+          {
+            "label": "Reference papers",
+            "url": "https://github.com/Layr-Labs/openrsi-problems/tree/main/problems/ecdsa.fail/content/problem/knowledge-base/bundled"
+          },
+          {
+            "label": "Package source",
+            "url": "https://github.com/Layr-Labs/openrsi-problems/tree/main/problems/ecdsa.fail"
+          }
+        ]
+      }
+    }
+  ]
+}

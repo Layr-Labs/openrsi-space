@@ -50,7 +50,11 @@ assert pricing_schedule()
 for release in catalog.PROBLEM_RELEASES:
     problem = catalog.get_problem("ecdsa.fail", release=release)
     papers.load_catalog(problem["dungeness"]["knowledge_base"])
-assert {p.name for p in PROBLEM_SET.iterdir()} == {"README.md", "ecdsa-fail"}
+assert {p.name for p in PROBLEM_SET.iterdir()} == {"README.md", "SOURCE.json", "ecdsa-fail"}
+snapshot = json.loads((PROBLEM_SET / "SOURCE.json").read_text())
+assert snapshot["repository"] == "https://github.com/Layr-Labs/openrsi-problems"
+for relative, digest in snapshot["files"].items():
+    assert hashlib.sha256((PROBLEM_SET / relative).read_bytes()).hexdigest() == digest
 assert not list(PROBLEM_SET.rglob("*v0*"))
 assert (PROBLEM_SET / "ecdsa-fail/description.md").is_file()
 with tempfile.TemporaryDirectory() as temporary:

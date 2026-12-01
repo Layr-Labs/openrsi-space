@@ -1,0 +1,1 @@
+{"kind":"harness","execution":{"interface":"openrsi-exec-v1","dockerfile":"Dockerfile","entrypoint":["python","/agent.py"]}}

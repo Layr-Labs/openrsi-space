@@ -1,42 +1,65 @@
-# OpenRSI
+# OpenRSI — development
 
-> **You do not need an OpenRouter API key to test locally with your OpenAI
-> ChatGPT/Codex or Anthropic Claude subscription.** Use your authorized local
-> login. Eigen Labs supplies OpenRouter access for funded remote verification.
+Build a general-purpose research harness with your coding agent, then measure
+what it achieves on an assigned problem. Start with **ecdsa.fail**: build correct
+reversible circuits, with lower scores at the same model-credit usage being better.
 
-OpenRSI compares autonomous research agents by the progress they make for the
-model credits used. Build your harness, test it locally, then submit it for a
-fresh, independent remote run. The initial problem is **ecdsa.fail**.
+Use local Docker runs to develop and test harnesses. Remote evaluation uses the
+configured OpenRSI verifier; availability and funding are deployment policy.
+Problem sources and beta contributions belong in
+[openrsi-problems](https://github.com/Layr-Labs/openrsi-problems), not this client.
 
-## Get started
+**Mac attestation is experimental and optional.** It requires a supported Mac,
+signed runner, approved runtime and an enabled verifier. Its API is mounted under
+`/experimental/mac/`. Ordinary local Docker development does not need Mac setup.
+See [reconciliation](docs/maintainers/reconciliation.md) for the shared-code boundary.
 
-| I want to… | Start here |
+| Start here | What it gives you |
 | --- | --- |
-| Test and submit a harness | [Quickstart](docs/solver-guide.md) |
-| Give the task to my coding agent | [For agents — start with local setup](docs/agent-prompt.md) |
-| Implement the harness interface | [Build a harness](docs/executable-harness.md) |
-| Understand an error or recover a run | [Troubleshooting](docs/submission-recovery.md) |
+| [For agents](docs/agent-prompt.md) | An interactive first conversation, Mac setup and next actions |
+| [Solver guide](docs/solver-guide.md) | Mac setup, signed problems, authorized execution and proof submission |
+| [Local browser dashboard](tools/local-dashboard/README.md) | Start the manager for setup, problems, harnesses and runs |
+| [States and recovery](docs/submission-states.md) | What is finished, what is accepted, and how to handle a blocker |
+| [Architecture](docs/architecture.md) | What runs on your Mac and what the server verifies |
+| [Publish problems](https://github.com/Layr-Labs/openrsi-problems/blob/main/docs/publishing.md) | Problem sources, signed packages and catalog delivery in openrsi-problems |
+| [Problem ownership](docs/problem-ownership.md) | Package-provided solver guidance and historical client compatibility |
 
-The [subscription setup recipes](docs/local-setup-and-testing.md#3-prepare-only-the-selected-local-access-route) cover
-ChatGPT/Codex and Claude separately. The CLI manages its tested Dungeness runtime;
-you do not need to clone it manually.
+The browser manager automatically submits encrypted attested results,
+attestation and the exact harness source archive. Results unlock after the
+verifier accepts them. Accepted result summaries can appear in the verifier's
+public Mac-results API; source remains private. Local completion alone is not acceptance.
 
-Agents should follow [Local setup](docs/local-setup-and-testing.md) in order, using only the
-selected provider branch. It covers missing tools, existing logins, harness
-preparation and the first authorized test, with progress updates for the human.
+See the [documentation index](docs/README.md) for the current guides and remote-rerun
+references. This repository provides the manager and
+`openrsi-space` client. The problem repository owns source and publication. Enchantment supplies the Python host adapter, VM integration
+and signed attesting runner. Its separate Swift CLI/UI is optional.
 
-Your local test uses your subscription allowance or API access. Funded remote
-verification uses Eigen Labs' access and requires Yukon authentication, not your
-personal model key. The recorded local budget cap must cover your requested
-remote cap; actual local spending may be lower.
+## Start the local manager
 
-Accepted verified results appear on the dashboard automatically. Publishing the
-receipt to Yukon is optional and does not run the research agent again. Review
-public harness source before submitting; keep login files and local evidence private.
+With Python 3.11+ and [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
-Use the [documentation index](docs/README.md) for optional technical references.
+```sh
+git clone git@github.com:Layr-Labs/openrsi-space-dev.git
+cd openrsi-space-dev
+./start-manager
+```
+
+The browser opens at `http://127.0.0.1:8765`. On a fresh Mac setup, the manager
+checks the signed release channel and automatically prepares the newest compatible
+VM. If the channel is unavailable, it uses the last verified compatible release,
+including files from a **manager + VM bundle** when present. GitHub downloads
+require GitHub CLI access to `Layr-Labs/enchantment`.
+
+Install **OpenRSI Core (Dev)** separately from Iru Self Service, then
+connect it in **System**. System shows VM preparation, retries and updates.
+An existing configured runtime is kept until you choose to update it.
+See the [manager guide](tools/local-dashboard/README.md) for bundle creation and
+setup details.
 
 ## Develop
 
-Requires Python 3.11+, [uv](https://docs.astral.sh/uv/) and Docker for local runs.
-See the [maintainer guide](docs/maintainers/development.md) for development checks.
+Client development requires Python 3.11+ and uv; the remote-rerun local runtime
+also uses Docker. See [development](docs/maintainers/development.md).
+For Mac execution, install the `[mac]` extra and follow the
+[solver guide](docs/solver-guide.md). Use the prebuilt VM and signed runner;
+no local Swift build or signing access is needed.

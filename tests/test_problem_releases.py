@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -28,8 +29,19 @@ class ProblemReleaseTests(unittest.TestCase):
         catalog = load_catalog(problem["dungeness"]["knowledge_base"])
         self.assertEqual((catalog["count"], len(catalog["papers"])), (8, 8))
         self.assertEqual(problem["dungeness"]["knowledge_base"]["sha256"], hashlib.sha256(canonical(catalog)).hexdigest())
-        self.assertEqual({p.name for p in PROBLEM_SET.iterdir()}, {"README.md", "ecdsa-fail"})
+        self.assertEqual({p.name for p in PROBLEM_SET.iterdir()}, {"README.md", "SOURCE.json", "ecdsa-fail"})
         self.assertFalse(list(PROBLEM_SET.rglob("*v0*")))
+
+    def test_frozen_snapshot_matches_recorded_problem_source(self):
+        record = json.loads((PROBLEM_SET / "SOURCE.json").read_text())
+        self.assertEqual(record["repository"], "https://github.com/Layr-Labs/openrsi-problems")
+        self.assertRegex(record["commit"], r"^[0-9a-f]{40}$")
+        actual = {
+            str(path.relative_to(PROBLEM_SET)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in (PROBLEM_SET / "ecdsa-fail").rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts
+        }
+        self.assertEqual(actual, record["files"])
 
     def test_only_active_release_is_official(self):
         manifest = initial_problems(release="v1")

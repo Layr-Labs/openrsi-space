@@ -12,8 +12,6 @@ from openrsi_space.common import OpenRSIError
 
 REPOSITORY = 'https://github.com/Layr-Labs/dungeness.git'
 # Release pin, shared by all supported problems. Update only after compatibility tests.
-# Always pin public source, never a deployment-local snapshot that solvers
-# cannot fetch from REPOSITORY.
 REVISION = '27b62cbd5cc6174c6284e33365df34139851503b'
 
 
@@ -33,9 +31,10 @@ def _git(root, *args):
     return result.stdout.strip()
 
 
-def _validate(root):
+def _validate(root, revision=None):
+    revision = revision or REVISION
     if (not (root / 'dungeness').is_file()
-            or _git(root, 'rev-parse', 'HEAD') != REVISION
+            or _git(root, 'rev-parse', 'HEAD') != revision
             or _git(root, 'status', '--porcelain', '--untracked-files=all')):
         raise OpenRSIError(f'Managed Dungeness cache is incomplete or modified: {root}. '
                            'Move that cache directory aside and retry, or use --dungeness PATH. '
@@ -52,28 +51,31 @@ def _locked(path):
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def resolve(override=None):
+def resolve(override=None, *, revision=None):
     """An explicit checkout wins; otherwise reuse or atomically install the pin."""
     if override is not None:
         return Path(override).expanduser().resolve()
+    revision = revision or REVISION
     cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache').expanduser()
     parent = cache / 'openrsi-space' / 'runtimes' / 'dungeness'
-    target = parent / REVISION
+    if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
+        raise OpenRSIError("Dungeness revision must be a full commit hash.")
+    target = parent / revision
     try:
         parent.mkdir(parents=True, exist_ok=True)
-        with _locked(parent / f'{REVISION}.lock'):
+        with _locked(parent / f'{revision}.lock'):
             if target.exists():
-                _validate(target)
+                _validate(target, revision)
                 return target
-            print(f'Preparing managed Dungeness {REVISION[:12]} (no model calls)…',
+            print(f'Preparing managed Dungeness {revision[:12]} (no model calls)…',
                   file=sys.stderr, flush=True)
             with tempfile.TemporaryDirectory(prefix='.download-', dir=parent) as temporary:
                 root = Path(temporary) / 'checkout'
                 root.mkdir()
                 _git(root, 'init', '--quiet')
-                _git(root, 'fetch', '--quiet', '--depth=1', REPOSITORY, REVISION)
+                _git(root, 'fetch', '--quiet', '--depth=1', REPOSITORY, revision)
                 _git(root, 'checkout', '--quiet', '--detach', 'FETCH_HEAD')
-                _validate(root)
+                _validate(root, revision)
                 root.rename(target)
         return target
     except OSError as error:

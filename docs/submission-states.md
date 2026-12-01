@@ -1,129 +1,76 @@
-# Submission state model
+# Attested-run states and recovery
 
-Accepted remote results appear automatically on the OpenRSI dashboard. Remote
-run status is public; only accepted, verified results receive ranked scores.
-Yukon publication is optional: it adds an account-linked submission and repository
-record without another research run. Stopping the CLI or revoking your Yukon key
-does not remove an accepted result from the OpenRSI dashboard. Private local
-execution evidence, raw logs and credentials are not part of the public feed.
-
-This reference defines the evaluation lifecycle, separate outcomes and operation
-identities. For diagnostic commands, retries and escalation, use the
-[submission recovery guide](submission-recovery.md). For component responsibilities,
-see [architecture](architecture.md).
-
-The solver's overall journey is:
+Use this model to diagnose the Mac workflow. These are **journey stages**, not
+invented server status enums. Report the actual app status alongside evaluation
+and verification outcomes. For historical remote reruns, use the
+[separate state model](old/submission-states.md).
 
 ```text
-local test → submission/admission → remote evaluation → verified result → automatic dashboard visibility
-                                             └→ optional Yukon publication
+Choose idea → Prepare → Obtain challenge → Execute on Mac → Submit automatically → Accepted and unlocked
+                                                                      └→ Unconfirmed or rejected
 ```
 
-Local evidence establishes readiness for admission; it is not an official score.
-Each admitted remote evaluation starts fresh. Receipt publication uses a retained
-verified result and does not start another research run.
-
-## Current: admission and remote evaluation
-
-Admission checks precede evaluation creation. A request ID identifies the submission
-attempt. A confirmed admission rejection has no evaluation ID. A lost response
-leaves acceptance unknown: an evaluation may already exist. Neither case is an
-evaluation lifecycle state named `failed`.
-
-Once admitted, the evaluation has a persistent ID and follows this normal path:
-
-```text
-queued → building → running → verifying → completed
-```
-
-| State | Meaning | Terminal? |
+| Stage | Evidence that permits the next step | If blocked |
 | --- | --- | --- |
-| `queued` | Accepted and waiting to be claimed. | No |
-| `building` | Preparing the run, including screening, building and startup. This does not establish that inference has begun. | No |
-| `running` | Harness execution has started; usage separately indicates whether model calls occurred. | No |
-| `verifying` | Processing and checking the run's result. | No |
-| `completed` | Result processing finished. Completion alone does not mean a valid circuit. | Yes |
-| `failed` | This attempt stopped with an error. | Yes |
-| `cancelled` | This attempt was cancelled. Charges already incurred still count. | Yes |
+| Choose idea | Human selects a harness idea for Mac execution | Explain Mac compatibility and resolve setup blockers; remote reruns are disabled on dev |
+| Prepare | Trusted signed package, compatible configured runtime, harness and authorized model access | Fix setup without starting inference; preserve keys privately |
+| Obtain challenge | Authenticated dev verifier approves the exact inputs, runner and image; app validates the challenge | Report authentication or approval error; do not change hashes, disable checks or run hoping to verify later |
+| Execute on Mac | Harness execution and publisher evaluation finish; report/exports retained | Inspect actual error, accounting and any retained result; execution completion does not establish validity |
+| Submit automatically | Encrypted results, proof, manifest and exact `harness.zip` sent for the issued challenge | Preserve the retained files and check the server outcome if delivery is unconfirmed |
+| Accepted and unlocked | Matching server acceptance saved; app records `official: true` | Check for a matching saved acceptance if the result stays locked |
 
-Build, execution and verification can end in `failed` or `cancelled`. Queued
-evaluations can also be cancelled. Cancellation of active work is a request;
-acknowledging that request is distinct from reaching a terminal status.
+## Identify the attempt
 
-Transitions are recorded durably and invalid transitions are rejected. An evaluation
-does not transition from a terminal state back into active research. A new research
-attempt has a new evaluation ID and its own spending authorization and limits.
+Keep the local run ID/path, verification run ID issued by the challenge, problem
+release/hash and safe request/error identifiers. They refer to different objects.
+Use `openrsi-space mac runs` and `openrsi-space mac show RUN_ID` for local records. The operator
+can look up the authenticated account-owned server outcome at
+`GET /v1/executions/RUN_ID`, using the **verification** run ID. Do not substitute a
+Yukon submission ID or a remote-rerun evaluation ID.
 
-Worker interruption ends started work as failed (or cancelled if requested);
-recovery does not automatically replay potentially paid calls. Missing or expired
-model access also ends the attempt rather than pausing it for replacement credentials.
-There is no general remote checkpoint-resume operation.
+The run retains `verification-challenge.json`, `receipt.json`,
+`execution-proof.json`, exports and, after confirmed acceptance, `acceptance.json`.
+Keep original bytes. Do not edit them to match a new package or runtime.
 
-## Current: separate outcomes
+## Recover without unnecessary research reruns
 
-The evaluation lifecycle describes the attempt as a whole. Its execution,
-verification and publication outcomes answer separate questions:
+- **Setup/package mismatch:** no research has started if challenge/preflight failed.
+  Correct the configured package or have the operator approve the intended profile.
+  A new execution needs its own fresh challenge. Do not approve a known-broken package.
+- **Harness/gateway error:** inspect the actual failure and retained evaluation.
+  Report whether model usage occurred. The wrapper must implement the runtime's
+  recovery rules; retryable does not mean retry forever. Preserve completed work.
+- **Proof rejected:** retain the rejection code and original evidence. Distinguish
+  invalid evaluation from failed proof validation. Ask the operator to diagnose;
+  never fabricate evidence or claim acceptance.
+- **Proof delivery unconfirmed:** `verification: "not_confirmed"` and `official: false`
+  do not prove server rejection. Check the saved server outcome before spending again.
+  Choose **Retry submission and unlock** to review and resend the identical retained
+  proof and source. The server returns the same acceptance for an identical accepted proof.
+  No new challenge or research run is created. Unknown local job outcomes must
+  still be inspected and acknowledged before another operation.
+- **Local-only result:** it cannot be retroactively attested. A verified attempt
+  requires a new authorized execution with verification enabled from the start.
+- **Missing local result:** check Verification for the attempt and its acceptance
+  status, then check the selected problem version in **Compare harnesses**.
 
-| Dimension | Field in owner diagnostics | Current outcomes | Meaning |
-| --- | --- | --- | --- |
-| Execution | `outcomes.execution` | `not_started`, `running`, `completed`, `failed`, `cancelled` | What happened to the harness execution. A retained circuit can sometimes verify even after the harness failed. |
-| Verification | `outcomes.verification` | `not_started`, `running`, `passed`, `rejected`, `failed`, `cancelled` | Whether the result was checked and valid. An invalid candidate and a failure of the checking process are different outcomes. |
-| Source publication | `outcomes.publication.source` | `pending`, `published`, `blocked`, `retryable_failure` | Availability of the evaluated harness source under the source-publication policy. |
-| Server receipt delivery | `outcomes.publication.leaderboard` | `not_confirmed`, `receipt_delivered` | What the verifier knows about delivery toward the leaderboard. Neither outcome confirms optional Yukon acceptance; neither controls automatic dashboard visibility. |
+Starting a browser run with verification authorizes automatic submission of the
+encrypted results, verification evidence, and harness source. The manager checks
+the verifier credentials and the host's `sealed-results-v1` capability before
+starting execution, then requests `submission_mode: "automatic"`. Scores and
+workspace files unlock after acceptance.
 
-The owner status response nests this report under `diagnostics`, so the equivalent
-verification field there is `diagnostics.outcomes.verification`. The standalone
-outcomes API uses protocol `openrsi-outcomes-v1` and returns these fields without
-the `outcomes` wrapper. Its `receipt_available` flag currently reflects lifecycle
-status `completed`; it does not establish `valid: true` or leaderboard eligibility.
+Manual submission remains available for a retained package when the host advertises
+`manual-submission-v1`. The authenticated local API exposes
+`GET /api/mac/submission?id=LOCAL_RUN_ID` for review and
+`POST /api/mac/submit` with `{id, review_sha256, request_id}` to send the reviewed
+package. A retry reuses the saved evidence and the original challenge.
 
-These are reported outcomes, not four independently retryable execution engines.
-In particular:
+For a support report, provide IDs, stage, sanitized error code, checks attempted
+and whether execution spent credits. Classify the cause as harness, platform,
+account/provider or unresolved. Never post credentials, signatures or full private
+traces publicly. Send retained evidence privately only when needed for diagnosis.
 
-- An execution failure is distinct from the overall evaluation status `failed`.
-  A retained candidate can verify after the harness fails. The public client requires
-  overall status `completed` and a validated result to export a receipt through `wait`.
-- `completed` does not imply `valid: true`. An intermediate candidate check, final
-  result validity and a verified receipt are separate evidence.
-- Published harness source does not imply a verified score or leaderboard acceptance.
-- Receipt delivery does not imply Yukon publication. Publication failure does not
-  transition a completed evaluation back into research.
-- A terminal evaluation does not by itself establish complete accounting or released
-  funding reservations. Missing usage can prevent receipt issuance even if a candidate passed.
-- Missing outcome fields in an older report mean unavailable information.
-
-### Client publication states
-
-Optional Yukon publication is a separate client operation, not a remote run state.
-See the [publication state table and recovery commands](artifact-sharing.md#stopping-the-command-and-recovering).
-Stopping the client does not cancel remote research. Yukon submission/job IDs
-identify that downstream operation, not the remote evaluation.
-
-<a id="current-identifiers-and-safe-retries"></a>
-
-## Identifiers and operation identity
-
-| Identifier | Meaning | Boundary |
-| --- | --- | --- |
-| Request ID | Identifies a submission attempt. The same account, endpoint, ID and payload identify an idempotent request. | Reusing it does not restart a terminal evaluation. |
-| Evaluation ID | Identifies one admitted remote research attempt and its retained result. | Retrieval does not restart execution. |
-| Local run ID or path | Identifies the local records used as readiness evidence. | Local results are not official remote scores. |
-| Evidence digest / source digest | Identifies the exact evidence bundle / harness source. | Neither is a login credential or execution checkpoint. |
-| Yukon submission ID / job ID | Identifies leaderboard publication and its processing job. | Neither is the remote research evaluation ID. |
-| Correlation ID / edge ID | Identifies an HTTP request for diagnosis, including errors without an evaluation ID. | Neither identifies a resumable research attempt. |
-
-Recovering a pending submission preserves its request identity and unchanged
-payload. Retrieving an evaluation preserves its evaluation identity. Retrying
-publication uses the retained receipt and publication identity. Starting fresh
-research creates a new attempt and can incur new charges.
-
-The CLI's saved state binds these identities to the endpoint, owner operation,
-source and settings. Repeating the same shell command is not itself an identity
-guarantee: whether the client still has a pending request matters. The
-[recovery guide](submission-recovery.md#how-do-i-start-a-new-attempt-after-a-terminal-result)
-documents that client behavior and the procedure for a deliberate new attempt.
-
-<a id="publish-a-verified-receipt"></a>
-
-For commands, see [publication](artifact-sharing.md#optional-yukon-publication) or
-[diagnosis and recovery](submission-recovery.md).
+The client does not automatically restart research after failures. A new execution
+can spend quota again and needs applicable authorization. Cancellation requests
+must be followed through to an ended status; retained usage still counts.

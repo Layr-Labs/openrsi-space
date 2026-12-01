@@ -1,6 +1,6 @@
 # Remote API contract
 
-Solvers should use [Quickstart](../solver-guide.md). This reference is for client integrators.
+Solvers should use [Quickstart](../old/solver-guide.md). This reference is for client integrators.
 
 ## Authentication and model access
 
@@ -29,7 +29,7 @@ Model access is separate from Yukon authentication. Hosted runs are platform-fun
 and receive no personal model credentials. Remote subscription-token submission
 has been removed, including the remote `--codex-auth-file` option. API-key handoff
 through `--provider-access-file`, the hidden prompt or stdin remains implemented
-but is currently disabled on the hosted service. See [model access](../model-access.md).
+but is currently disabled on the hosted service. See [model access](../old/model-access.md).
 
 Platform-funded requests instead use the non-secret grant
 `evaluation.llm_access.grant_id: grant_platform_funded` and send no
@@ -47,7 +47,7 @@ be at least the requested remote cap; actual spending may be lower. The upload i
 to 192 MiB and 1,000 model calls, separately from the public source ZIP.
 The server screens it for secrets and performs bounded LLM readiness review; it
 is not proof of full replay or authenticity. Every new funded submission requires
-this evidence; there is no skip option or operator exemption. See [funded submission details](../funding-and-scoring.md).
+this evidence; there is no skip option or operator exemption. See [funded submission details](../old/funding-and-scoring.md).
 
 GitHub Actions uses a short-lived OIDC identity for receipt retrieval. That
 identity authenticates the workflow; it is not the evaluation receipt and cannot
@@ -82,7 +82,7 @@ requests instead of issuing another paid run.
 New requests must explicitly include `publication`. New submissions must set `publication.harness` to `true`; private source is rejected.
 Traces remain internal. A source license is optional; leave `--source-license`
 unset unless the user explicitly asks for one. No additional source license is
-assigned automatically; see [artifact sharing](../artifact-sharing.md) for the limited
+assigned automatically; see [artifact sharing](../old/artifact-sharing.md) for the limited
 participant license under the OpenRSI Terms of Service and existing third-party rights.
 Source is published automatically after the run stops and credential screening
 passes. Trace publication is disabled.
@@ -127,4 +127,4 @@ detailed local logs for synthetic mechanics tests, including interrupted attempt
 and restart recovery. Each remote evaluation must still begin with fresh memory
 and its officially assigned resources.
 
-See [Troubleshooting](../submission-recovery.md), [submission states](../submission-states.md), and [artifact/publication commands](../artifact-sharing.md) for result handling.
+See [Troubleshooting](../old/submission-recovery.md), [submission states](../old/submission-states.md), and [artifact/publication commands](../old/artifact-sharing.md) for result handling.

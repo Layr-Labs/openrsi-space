@@ -16,10 +16,12 @@ def run(*args, cwd=ROOT, env=None, stdout=None):
 
 
 def main():
-    environment = {**os.environ, "PYTHONPATH": os.pathsep.join(
-        str(ROOT / path) for path in ("src", "tests"))}
-    run(sys.executable, "-m", "unittest", "discover", "-s", "tests", env=environment)
-    with tempfile.TemporaryDirectory(prefix="openrsi-check-") as temporary:
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    environment = {**os.environ, "TMPDIR": str(temp_root)}
+    test_environment = {**environment, "PYTHONPATH": os.pathsep.join(str(ROOT / path) for path in ("src", "tests"))}
+    verbose = ["-v"] if os.environ.get("OPENRSI_CHECK_VERBOSE") == "1" else []
+    run(sys.executable, "-m", "unittest", "discover", "-s", "tests", *verbose, env=test_environment)
+    with tempfile.TemporaryDirectory(prefix="openrsi-check-", dir=temp_root) as temporary:
         work = Path(temporary)
         source = work / "source"
         source.mkdir()
@@ -43,7 +45,7 @@ def main():
         python = virtualenv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         run("uv", "pip", "install", "--python", str(python), "-r", str(requirements), str(wheels[0]))
         # -I excludes both PYTHONPATH and the check script's directory.
-        run(str(python), "-I", str(ROOT / "script/check_installed.py"), str(manifest), cwd=work)
+        run(str(python), "-I", str(ROOT / "script/check_installed.py"), str(manifest), cwd=work, env=environment)
     print("Public tests and installed-wheel checks passed.", flush=True)
 
 

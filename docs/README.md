@@ -1,37 +1,36 @@
 # OpenRSI documentation
 
-## Start here
+Start with local Docker development in the manager or the
+[local/remote CLI guide](old/solver-guide.md). Remote admission depends on the
+configured server. The Mac attestation guides describe an **optional experimental**
+execution method; they are not prerequisites for importing or testing problems.
 
-**Coding agents:** start with [For agents](agent-prompt.md). It directs you through
-[Local setup](local-setup-and-testing.md), the selected model-access recipe, harness preparation,
-local testing and remote submission. Read detailed references only when that step
-needs them. Report progress and identify whether a blocker needs human action.
-
-**Solvers:** use [Quickstart](solver-guide.md) to follow the same journey yourself,
-or give the agent your research idea, preferred model access and testing budget.
-Local ChatGPT/Codex and Claude subscription tests do not require an OpenRouter key.
-Eigen Labs supplies remote model access.
-
-## Find the answer for your current step
-
-| Question | Authoritative guide |
+| Need | Guide |
 | --- | --- |
-| Is this machine ready, and how do I use my login? | [Local setup](local-setup-and-testing.md) |
-| What must my harness implement? | [Build a harness](executable-harness.md) |
-| How must the wrapper recover from gateway errors? | [Harness compatibility](harness-compatibility.md) |
-| Where is my submission, and what can happen next? | [Submission states](submission-states.md) |
-| What failed, and can I retry without another run? | [Troubleshooting](submission-recovery.md) |
-| Which model routes and credentials are supported? | [Model access](model-access.md) |
-| How do caps, usage and funding eligibility work? | [Funding and scoring](funding-and-scoring.md) |
-| What source can I submit? | [Source limits and research rules](source-and-build-rules.md) |
-| What is public, and how do I reuse or publish source? | [Artifacts, licenses and optional publication](artifact-sharing.md) |
-| How do configuration and task documents work? | [Harness configuration](runtime-reference.md) |
+| Give my coding agent the task | [For agents](agent-prompt.md) |
+| Prepare and run on my Mac | [Solver guide](solver-guide.md) |
+| Manage setup, problems, harnesses and runs in the browser | [Local dashboard](../tools/local-dashboard/README.md) |
+| Understand progress or recover | [States and recovery](submission-states.md) |
+| Understand the trust and execution boundaries | [Architecture](architecture.md) |
+| Inspect a historical remote rerun | [Archived workflow](old/README.md) |
 
-## System and maintainer references
+## Which documentation applies?
 
-- [Architecture](architecture.md)
-- [Runtime compatibility and release pins](client-runtime-versions.md)
-- [Development](maintainers/development.md)
-- [Remote API contract](maintainers/remote-api.md)
+The current guides describe Enchantment: a signed problem package, measured local
+execution, and server verification of its proof. App setup and the harness interface
+are maintained in [Enchantment](https://github.com/Layr-Labs/enchantment/tree/main/docs).
 
-Each topic has one home; there is no mirrored reference directory to read as well.
+`old/` preserves the local-evidence → remote-rerun workflow for existing clients.
+Whether a server admits new remote runs is deployment configuration.
+Its funding, provider-equivalence, Dungeness setup, station/card commands and
+publication instructions apply to that route. Short forwarding pages preserve
+existing links; they are not additional setup material to read.
+
+Follow the selected problem version's published rules; the general-purpose harness
+requirement applies to ECDSA Fail, not every problem. Preserve authentic evidence,
+obtain spending authorization, and keep credentials out of harnesses and shared
+diagnostics. Read each runtime's actual harness contract; the two interfaces are
+not interchangeable.
+
+[Client development](maintainers/development.md) ·
+[Remote-rerun API](maintainers/remote-api.md)

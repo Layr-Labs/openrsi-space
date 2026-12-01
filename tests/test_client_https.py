@@ -73,6 +73,7 @@ class ClientHTTPSTests(unittest.TestCase):
             openssl("req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
                     "-keyout", f"{name}.key", "-out", f"{name}.pem", "-subj", f"/CN=Synthetic {name}",
                     "-addext", "basicConstraints=critical,CA:TRUE",
+                    "-addext", "subjectKeyIdentifier=hash",
                     "-addext", "keyUsage=critical,keyCertSign,cRLSign")
         (cls.root / "index").touch()
         (cls.root / "serial").write_text("1000\n")
@@ -97,6 +98,7 @@ unique_subject=no
 commonName=supplied
 [leaf]
 basicConstraints=critical,CA:FALSE
+authorityKeyIdentifier=keyid:always
 keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
 subjectAltName={host}

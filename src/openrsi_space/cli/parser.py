@@ -1,9 +1,16 @@
 """Argument definitions for the public solver commands."""
 from openrsi_space.compatibility import state_directory
 import argparse
+from decimal import Decimal, InvalidOperation
 from openrsi_space import __version__
 from openrsi_space.challenge.catalog import PROBLEM_RELEASES
 from pathlib import Path
+
+def dollar_amount(value):
+    try:
+        return Decimal(value)
+    except InvalidOperation:
+        raise argparse.ArgumentTypeError("Expected a dollar amount.") from None
 
 def publication_options(command):
     command.add_argument('--publish-to-yukon', action='store_true',
@@ -23,6 +30,49 @@ def build_parser():
     parser.add_argument("--state", default=str(state_directory()),
                         help="Local state directory (default: .openrsi; existing local records are reused).")
     commands = parser.add_subparsers(dest="command", required=True)
+    mac = commands.add_parser("mac", help="Experimental: run locally in the attested Mac VM.")
+    mac_sub = mac.add_subparsers(dest="operation", required=True)
+    mac_configure = mac_sub.add_parser("configure", help="Select the Python adapter, downloaded VM and publisher.")
+    mac_configure.add_argument("--enchantment", required=True, help="Enchantment checkout containing runner/host.py.")
+    mac_configure.add_argument("--assets", required=True, help="Downloaded and unpacked VM directory.")
+    mac_configure.add_argument("--problem-source", required=True, help="Publisher URL/public-key JSON.")
+    mac_configure.add_argument("--python", help="Python with Enchantment dependencies; defaults to this interpreter.")
+    mac_enroll = mac_sub.add_parser("enroll", help="Enroll the pre-signed runner on this Mac and configure the VM.")
+    mac_enroll.add_argument("--app", required=True, help="Downloaded signed OpenRSIRunner.app.")
+    mac_enroll.add_argument("--out", required=True, help="New private enrollment directory.")
+    mac_use = mac_sub.add_parser("use-runner", help="Configure the downloaded VM with this Mac's existing enrollment.")
+    mac_use.add_argument("--app", required=True)
+    mac_use.add_argument("--enrollment", required=True)
+    for operation in ("sync", "problems", "runs"):
+        mac_sub.add_parser(operation)
+    mac_pull = mac_sub.add_parser("pull", help="Download a publisher-signed problem package.")
+    mac_pull.add_argument("problem")
+    mac_pull.add_argument("--release", default="v1")
+    for operation in ("show", "cancel"):
+        command = mac_sub.add_parser(operation)
+        command.add_argument("id", help="Local Mac run ID.")
+    mac_run = mac_sub.add_parser("run", help="Run a harness in the downloaded VM; remote verification is explicit.")
+    mac_run.add_argument("harness", nargs="?", help="Executable harness directory or ZIP.")
+    mac_run.add_argument("--request", help="Exact run specification JSON; alternative to direct run options.")
+    mac_run.add_argument("--problem")
+    mac_run.add_argument("--release")
+    mac_run.add_argument("--provider")
+    mac_run.add_argument("--model")
+    mac_run.add_argument("--reasoning-effort", choices=["low", "medium", "high", "xhigh", "max", "ultra"])
+    mac_run.add_argument("--max-tokens", type=int)
+    mac_run.add_argument("--budget", type=dollar_amount, help="Configured dollar budget; requires a matching approved profile.")
+    mac_run.add_argument("--max-seconds", type=int)
+    access = mac_run.add_mutually_exclusive_group()
+    access.add_argument("--offline", action="store_true", help="Make zero model calls.")
+    access.add_argument("--credentials-file", help="Private model credential JSON, outside the harness.")
+    access.add_argument("--codex-auth-file", nargs="?", const=str(Path.home() / ".codex/auth.json"),
+                        help="Read local ChatGPT access/account fields; refresh tokens stay on the host.")
+    mac_run.add_argument("--verifier-url", help="Request a fresh challenge before execution and submit the proof.")
+    mac_run.add_argument("--harness-name", help="Public descriptive harness name (1–120 characters).")
+    mac_run.add_argument("--run-name", help="Public name for this particular run (1–120 characters).")
+    mac_run.add_argument("--verifier-token-file", help="Local Yukon dev key or solver-session token file.")
+    mac_run.add_argument("--vcpus", type=int)
+    mac_run.add_argument("--memory-mib", type=int)
     journey = commands.add_parser('journey', help='Read recorded progress; never start, retry or publish a run.')
     journey_sub = journey.add_subparsers(dest='operation', required=True)
     journey_status = journey_sub.add_parser('status', help='Print a portable status card, or JSON for your agent.')

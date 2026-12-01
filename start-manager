@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+if ! command -v uv >/dev/null 2>&1; then
+  echo "Install uv first: https://docs.astral.sh/uv/getting-started/installation/" >&2
+  exit 1
+fi
+manager_root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec uv run --locked --project "$manager_root" --extra mac python \
+  "$manager_root/tools/local-dashboard/server.py" --open "$@"

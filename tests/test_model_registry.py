@@ -19,6 +19,32 @@ def policy():
 
 
 class ModelRegistryTests(unittest.TestCase):
+    def test_new_gpt_routes_price_full_request_at_long_context_boundary(self):
+        for name, short, long in [("gpt-6.2-sol", "0.544", "1.088004"),
+                                  ("gpt-6.2-astra", "2.176", "4.352016"),
+                                  ("gpt-6.1-sol", "0.544", "1.088004"),
+                                  ("gpt-6.1-terra", "0.272", "0.544002"),
+                                  ("gpt-6-luna", "0.0272", "0.0544002"),
+                                  ("gpt-5.6-terra", "0.544", "1.088004"),
+                                  ("gpt-5.6-luna", "0.0544", "0.1088004")]:
+            local = dict(provider="openai-chatgpt", name=name)
+            api = dict(provider="openai", name=name)
+            self.assertEqual(model_binding([local]), model_binding([api]))
+            usage = dict(input_tokens=272000, output_tokens=0,
+                         cached_read_tokens=0, cache_write_tokens=0)
+            self.assertEqual(credits(usage, local), Decimal(short))
+            self.assertEqual(credits({**usage, "input_tokens": 272001}, local), Decimal(long))
+
+    def test_sonnet_cache_duration_is_required_and_priced(self):
+        model = dict(provider="claude-subscription", name="claude-sonnet-5-5")
+        usage = dict(input_tokens=1000, output_tokens=0,
+                     cached_read_tokens=0, cache_write_tokens=1000)
+        with self.assertRaisesRegex(OpenRSIError, "Cache-duration usage"):
+            credits(usage, model)
+        self.assertEqual(credits({**usage, "cache_write_1h_tokens": 1000}, model), Decimal(".004"))
+        self.assertEqual(credits({**usage, "cache_write_1h_tokens": 0}, model), Decimal(".0025"))
+
+
     def test_gpt_catalog_preflight_and_version_effort_isolation(self):
         from openrsi_space.contracts.evaluation import validate_model
         names = ('gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra',

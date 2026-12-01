@@ -1,68 +1,76 @@
-# OpenRSI architecture
-
-OpenRSI evaluates autonomous research harnesses on assigned problems. Local tests
-use the solver's model access; Eigen Labs funds fresh remote verification.
+# Architecture — attested local execution
 
 ```text
-harness + local records → admission → isolated remote run → independent verification
-                                                               ↓
-                                                     automatic dashboard result
-                                                               ↓ optional
-                                                     Yukon repository record
+Human + coding agent → research harness
+openrsi-space mac → Enchantment Python host → signed packages → measured local VM
+Mac VM → harness + model gateway + publisher evaluation → report and proof
+Review retained result → Enchantment Python host → authenticated dev verifier → acceptance
 ```
 
-## Components and boundaries
+The Python host obtains a fresh verifier challenge before execution. Enchantment uses
+dsmack for the measured VM, Apple/Guest Attest evidence and runtime isolation. The
+VM runs the submitted harness, meters model calls and evaluates its candidate.
+The hosted verifier checks the evidence against approved identities and exact
+inputs, retains the account-owned result and enforces replay protection. It does
+not repeat the research execution using the organizer's OpenRouter account.
 
 | Component | Responsibility |
 | --- | --- |
-| Solver's coding agent | Builds and tests the harness; reports readiness and diagnoses failures. |
-| Submitted harness | Runs autonomously from the supplied scaffold using assigned resources and gateway routes. |
-| OpenRSI CLI | Packages source/evidence, manages the tested local runtime, submits and monitors runs. |
-| Dungeness | Runs the harness, meters model access and records candidate evaluations and usage. |
-| Verifier | Screens submissions, manages isolated runs, independently verifies results and issues receipts. |
-| Yukon | Provides account identity, hosts the UI and optionally records a published receipt. |
+| `openrsi-space-dev` | User-facing Mac CLI and dashboard, signed catalog consumption, historical remote-run inspection and onboarding |
+| `openrsi-problems` | Problem statements, resources, evaluator adapters and signed-release publishing |
+| Enchantment | Python host API, package validation, VM execution, report/proof submission and local history |
+| dsmack + approved VM | Measured execution and Apple/Guest Attest evidence |
+| Dev verifier | Yukon dev authentication, challenges, approved profiles, proof validation and retained acceptances |
+| Public Mac-results API | Accepted result summaries; excludes proof material and source bytes |
 
-The [state model](submission-states.md) defines progress and separate outcomes.
-Verification, source availability and optional Yukon publication can fail
-independently. A receipt retrieves a retained result; publishing it never repeats
-research. A source digest identifies bytes, not safe code or an authenticated
-historical local bill.
+The signed `OpenRSIRunner.app` launches the VM and produces Apple attestation.
+It is separate from the optional Swift frontend, which is not required. Host
+configuration points to a compatible Enchantment checkout and existing assets;
+updating this Python client path does not rebuild or re-sign either artifact.
 
-The harness receives a scoped gateway route and placeholder authentication, not
-the platform model key. Local credentials stay outside source and evidence.
-Private evidence is screened and reviewed by a third-party LLM. Public source,
-owner diagnostic logs and operator evidence have separate visibility; see
-[artifacts and publication](artifact-sharing.md).
+Signed packages bind a problem release, resources and evaluator image to the
+publisher. The runtime policy hash identifies the approved execution configuration;
+it is not a credential or a run result. New problem packages do not inherently
+require a new VM, but the verifier must approve the corresponding execution inputs.
+Never treat a freshly downloaded public key as trusted without the approved app
+configuration.
 
-## Repositories
+Problem statements, scaffolds, research evaluators and final build/score adapters
+live in [openrsi-problems](https://github.com/Layr-Labs/openrsi-problems).
+Its [publishing workflow](https://github.com/Layr-Labs/openrsi-problems/blob/main/docs/publishing.md)
+prepares and signs inputs for the catalog. Enchantment consumes the resulting
+packages through its generic interface. Solvers do not clone the problem-source
+repository; existing signed catalog entries and approvals remain valid.
 
-| Repository | Contents |
-| --- | --- |
-| `openrsi-space` | Solver CLI, contracts, challenge resources and documentation. |
-| `dungeness` | Local and hosted execution runtime. |
-| `openrsi-space-verifier` | Private hosted service and operator tools. |
-| `yukon` | Identity, receipt publication and UI. |
+The older v1 CLI retains a generated snapshot under
+`src/openrsi_space/compatibility-data/ecdsa-legacy-v1/` so offline clients and
+historical receipts keep their exact inputs. Its `SOURCE.json` identifies the
+source commit and file hashes. This snapshot is frozen compatibility data;
+new problem authoring and publishing happen in `openrsi-problems`.
 
-Use the current standalone client while keeping any Yukon receipt-checking
-checkout pinned. Updating the client does not deploy the hosted service.
-See [runtime compatibility](client-runtime-versions.md), [code ownership](maintainers/development.md#ownership)
-and [remote API](maintainers/remote-api.md).
+Model credentials remain with local trusted execution components and outside the
+harness. Proof requests do not upload model login files or the entire workspace.
+The browser manager retains attested results until the user chooses **Review and
+submit**. That action sends the proof, report, manifest and exact harness ZIP;
+the verifier stores the source privately and exposes accepted result summaries.
+The local workspace and execution records remain sensitive; attestation is not
+permission to publish them. Proof acceptance establishes the checked execution
+under the approved policy, not a claim that every possible misuse was detected.
 
-## ECDSA assignment and upstream provenance
+See [states and recovery](submission-states.md) for the lifecycle and
+[Enchantment's architecture](https://github.com/Layr-Labs/enchantment/blob/main/docs/README.md)
+for implementation boundaries.
 
-The [packaged statement](../src/openrsi_space/problem-set/ecdsa-fail/description.md)
-and server-assigned task are authoritative. New research starts from a blank
-point-addition scaffold and neutral SDK, with the library supplied at runtime.
-There is no valid starter score. The verifier checks 9,024 shots, clean ancillas,
-phase behavior and forward/reverse identity. The objective is average executed
-Toffoli gates × peak qubits; lower is better.
+## Historical remote-rerun workflow
 
-The release manifest pins execution to
-[`62ae3d00d1e01d7bc640b5163cfea8dabffd8392`](https://github.com/Layr-Labs/ecdsafail-challenge/tree/62ae3d00d1e01d7bc640b5163cfea8dabffd8392).
-The earlier documentation comparison used
-[`4b2ec52fc55da796aa8f5ef851290297e8706424`](https://github.com/Layr-Labs/ecdsafail-challenge/tree/4b2ec52fc55da796aa8f5ef851290297e8706424)
-on 2026-10-14; it did not change execution. Use the assigned workspace and
-`evaluate`, not upstream `main`, which may contain other solutions or a different
-interface. Follow [candidate and source rules](source-and-build-rules.md), even where
-upstream permits broader reuse. `problem current` discovers the active release;
-retained runs preserve their original identities.
+New funded remote reruns are disabled on dev. Existing records retain the
+[remote-rerun architecture](old/architecture.md):
+
+```text
+Local test/evidence → OpenRSI admission → fresh remote execution
+→ independent verification → automatic dashboard → optional Yukon publication
+```
+
+That separate production route uses the `openrsi-space` CLI, Dungeness, platform funding and the
+recorded-local-cap rule. Its station/card commands and publication receipts are
+separate from Enchantment's proof records. Production behavior is unchanged.

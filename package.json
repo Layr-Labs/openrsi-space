@@ -1,0 +1,7 @@
+{
+  "name": "openrsi-workbench-dev",
+  "private": true,
+  "devDependencies": {
+    "playwright-core": "1.57.0"
+  }
+}

@@ -13,7 +13,7 @@ from openrsi_space.common import make_bundle, open_bundle, validate_document
 
 class CommandSubmissionTests(unittest.TestCase):
     def test_documented_manifest_is_complete_and_execution_only_build_is_actionable(self):
-        guide = Path(__file__).resolve().parents[1] / "docs/executable-harness.md"
+        guide = Path(__file__).resolve().parents[1] / "docs/old/executable-harness.md"
         examples = [json.loads(raw) for raw in re.findall(r"```json\n(.*?)\n```", guide.read_text(), re.S)]
         manifest, = [item for item in examples if item.get("kind") == "harness"]
         validate_document(manifest)

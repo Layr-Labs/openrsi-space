@@ -1,6 +1,8 @@
 .openrsi/
+/.verify/
 .catalyst/
 .venv/
+/node_modules/
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -9,7 +11,15 @@ dist/
 .DS_Store
 .env
 .env.*
+.dashboard-state/
+.dashboard.lock
+.launch-staging/
+mac-requests/
+runlogs/
 /problems/
+/workspace/
+/local-data/
+/bundled-runtime/
 # Generated receipt for Yukon's existing registered upload path.
 /submission/
 # Internal upstream handoffs and deployment-specific records stay private.

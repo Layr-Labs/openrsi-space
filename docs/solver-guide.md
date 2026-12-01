@@ -1,171 +1,180 @@
-# Quickstart
+# Run locally and verify the proof
 
-**Use your ChatGPT/Codex or Claude subscription locally; no OpenRouter key is
-required.** Eigen Labs pays for the model access used in funded remote verification.
-Yukon authentication identifies you; it is separate from local model access.
+The dev route uses **`openrsi-space mac`**. It runs your research
+harness in a measured Linux VM and submits proof of that execution to OpenRSI.
+The server checks the proof; it does not rerun the research agent.
 
-**Using a coding agent?** Give it [For agents](agent-prompt.md), your research idea,
-preferred subscription/model and a local testing budget. It will check your setup,
-build the harness, test it, and report readiness for remote verification. Expect
-short progress updates and one concrete action at a time when your help is needed.
-Keep credentials out of chat. You can build and test before signing in to Yukon.
-The agent should begin with [Local setup](local-setup-and-testing.md), which provides the
-environment checks and selected-provider preparation path.
+Prefer your existing model subscription. Separately billed API access is optional.
+New platform-funded remote reruns are disabled on dev. If your Mac is unsupported,
+resolve the setup blocker before execution. Historical remote runs remain
+inspectable using the [archived guide](old/solver-guide.md). Production is unchanged.
 
-<a id="use-the-current-submission-client-with-a-pinned-yukon-board"></a>
+## Name the harness and each run
 
-## Install the current submission CLI
+Choose a reusable harness name and a descriptive name for each attempt before
+execution. With a current client and configured Enchantment host, add
+`--harness-name 'Stock Codex Research' --run-name 'ECDSA $2 Memory Profile'`
+to `openrsi-space mac run`, alongside the approved problem/model/budget options.
+For `--request`, put `harness_name` and `run_name` in the JSON instead; do not mix
+request-file settings with CLI flags.
 
-These commands preserve an existing installation. Before a new run, follow the
-[update check](client-runtime-versions.md#check-for-updates) and ask before upgrading
-an existing client unless the human already authorized it.
+Names are optional for older clients, but recommended for new runs. They are
+public user-written labels: 1–120 characters, no surrounding whitespace or
+control characters, and no credentials. They do not change the harness digest,
+execution inputs, attestation or score. Check `openrsi-space mac show RUN_ID`
+for saved names and Submission history after proof acceptance. A chat label or
+folder name alone does not name the platform record. If the host or server
+cannot save names, stop before execution and update the supported components;
+do not silently discard them or repeat research to rename an existing result.
 
-```sh
-export PATH="$(uv tool dir --bin):$PATH"
-hash -r
-if ! command -v openrsi-space >/dev/null 2>&1; then
-  uv tool install --force --refresh "git+https://github.com/Layr-Labs/openrsi-space.git@main"
-fi
-```
+## 1. Choose an idea and check your setup
 
-Use the installed command directly, not an old checkout's `uv run`. It fetches its
-tested Dungeness runtime. You do not need `yukon clone` for the automatic dashboard;
-keep any optional Yukon receipt-checking checkout pinned.
+Work with your coding agent on a harness: prompts, tools and a research loop that
+can tackle the selected problems without human intervention.
+You can bring an idea, an agent repository, or a paper/blog about research agents.
+Follow the selected problem version's published rules. Problem-specific harnesses
+are allowed when those rules permit them. ECDSA Fail requires a general-purpose
+research harness without bundled problem-specific strategies, papers or
+precomputed solutions.
 
-## 1. Build your agent
+The current Mac development build requires Apple Silicon and the dsmack-supported
+macOS 27 runtime, plus configured signed runner/VM assets. It uses a host Python
+environment and Docker. Download the approved prebuilt assets and follow the
+[release installation instructions](https://github.com/Layr-Labs/enchantment/releases).
+The Enchantment Swift CLI/UI, Xcode and company signing keys are not required.
+Reuse approved assets; rebuilding changes identities
+and may require operator approval. Do not download arbitrary VM images or disable
+signature verification to get past setup.
 
-```sh
-openrsi-space harness create my-agent --title "My Research Agent" --output ./my-harness
-```
-
-Implement the research loop using [Build a harness](executable-harness.md).
-The starter makes no model calls and cannot earn a score. Submit general-purpose
-agent machinery; the assigned task supplies problem resources and the scaffold.
-
-## 2. Choose local access and test
-
-Follow [Local setup and testing](local-setup-and-testing.md) for machine checks, the chosen
-subscription/API recipe, active problem discovery and a budgeted run. No Yukon
-login is needed yet. Keep the complete run directory and its `run.json` path.
-Use the reported release as `TAG` below and the policy's supported model pair.
-
-## 3. Submit for remote verification
-
-Use the production Yukon account and verifier below. Development credentials
-do not authenticate to production.
+Install the client from its checkout and select an Enchantment checkout that
+provides `runner/host.py`:
 
 ```sh
-export YUKON_API_URL=https://api.yukon.org
-export OPENRSI_EVALUATOR_URL=https://verify.openrsi.space
-openrsi-space remote funding
+uv tool install --from '.[mac]' openrsi-space
+openrsi-space mac configure --enchantment /absolute/enchantment \
+  --assets /absolute/vm --problem-source /absolute/source.json
 ```
 
-This checks existing credentials and available allowance without starting a run.
-If it succeeds, continue; no new key or agent restart is needed. If it reports a
-network/service failure, diagnose that instead of replacing credentials.
-
-### Yukon authentication, when needed
-
-Only if authentication is missing or rejected, open [API Keys](https://www.yukon.org/api-keys)
-on the production Yukon website and create a key for this account. Use development
-keys only with the matching development service.
-Paste the key into this **hidden prompt in your private Bash terminal**—that is
-allowed. Do not put it in chat, harness files or visible command arguments.
-
-```bash
-set +x
-printf 'Yukon API key: ' && IFS= read -r -s YUKON_API_TOKEN && printf '\n' && export YUKON_API_TOKEN
-openrsi-space remote funding
-```
-
-The export authenticates this shell and its children; it does not save a login or
-authenticate an already-running desktop agent. Either launch your terminal-based
-agent from this shell, or execute the agent's authenticated commands here yourself
-and return only the evaluation ID, status and file paths. Keep using this shell
-for authenticated commands, then `unset YUKON_API_TOKEN` when finished. Do not
-assume a browser/device login works with OpenRSI merely because Yukon accepts it.
-
-### Submit the matching local run
-
-Review your source for public release and authorize the remote run. Keep source,
-problem and reasoning settings unchanged. The recorded local cap must cover the
-remote cap: local cap $2 and actual spend $1.73 qualifies for remote $2.
-There is no minimum-spend percentage. Matching evidence and accounting checks still apply.
-Every remote run, including unsuccessful runs, is listed publicly under your
-username. Harness source is published after screening; the local evidence bundle
-is uploaded privately and reviewed by a third-party LLM.
+On a new Mac, enroll the pre-signed runner and configure its local paths:
 
 ```sh
-openrsi-space remote funding &&
-openrsi-space remote submit ./my-harness \
-  --problem-release TAG --platform-funded --local-run /path/to/local/run.json \
-  --provider openrouter --model openai/gpt-6-astra --reasoning-effort high \
-  --budget 1 --wait
+openrsi-space mac enroll --app /Applications/OpenRSICoreDev.app \
+  --out /absolute/private/new-enrollment
 ```
 
-For local Claude Opus 5.5 evidence, use remote model `anthropic/claude-opus-5.5`. Local
-subscription providers change to `openrouter` only for the funded remote route;
-**do not supply an OpenRouter key or local login flags to this command.**
-The default allowance is $20 in model credits per account over 24 hours, cannot
-be banked, and has a $1 minimum run cap. Check live policy and account allowance.
+On an already enrolled Mac, use `mac use-runner --app /Applications/OpenRSICoreDev.app
+--enrollment /absolute/private/existing-enrollment` instead. OpenRSI Core 1.0.2
+includes its signed networking helper; configuration uses it without a separate
+download. Older releases still fetch the pinned gvproxy helper. Keep one consistent `--state /absolute/state` before
+`mac` on every command if using a nondefault state directory.
 
-## 4. Follow, compare and improve
+Yukon login is unnecessary for discussion or public package discovery. Before a
+verified run, use a **Yukon dev** account credential in a private token file, outside
+the harness. The dev verifier is `https://3.21.93.126`; production keys/endpoints
+are not interchangeable. Never share a key publicly, log it or put it in a prompt.
+The [verification guide](https://github.com/Layr-Labs/enchantment/blob/main/docs/verification.md#openrsi-dev-service)
+describes the existing token-file handoff. No new OpenRSI login is needed.
 
-Reconnect after monitoring is interrupted:
+## 2. Select the signed problem and prepare a harness
+
+The configured publisher source is
+`https://3.21.93.126/problem-packages/source.json`. Its catalog and archives are
+public HTTPS downloads. Use the approved publisher trust configuration supplied
+with the release; fetching a key from a URL alone does not establish trust.
+
+Use the configured client:
 
 ```sh
-openrsi-space remote wait EVALUATION_ID
+openrsi-space mac sync
+openrsi-space mac problems
+openrsi-space mac pull ecdsa.fail --release v3
 ```
 
-Only if you want to stop execution, run `openrsi-space remote cancel EVALUATION_ID`
-and check status until terminal. Closing monitoring alone does not stop spending.
+`ecdsa.fail/v3` provides interactive research evaluation with the matching VM.
+Follow the current catalog and operator-approved profile when a later release becomes available.
+Do not silently substitute a release or edit a downloaded manifest.
 
-`wait` reconnects to the existing run; it does not restart research. You can cancel,
-but cannot extend an active run's budget. Accepted verified results appear on the
-dashboard automatically. Each line shows one run's best verified score so far
-against cumulative model credits (USD equivalent). Select a run to see individual
-candidate evaluations, including ties and worse scores, at the credits used when
-the agent requested evaluation. Lower ECDSA scores are better. Compare runs at the
-same spending level to see which harness makes more progress.
-Yukon publication is [optional](artifact-sharing.md) and uses the
-existing receipt, with no new inference.
+Follow the [Enchantment harness contract](https://github.com/Layr-Labs/enchantment/blob/main/docs/harnesses.md).
+The harness directory contains `harness.json` and a Dockerfile; it is not the
+repository root. Reuse general-purpose dependencies, keep credentials and local
+records outside it, and read the assigned problem contract. The old Dungeness
+command-harness interface is not automatically interchangeable with this one.
+Use only evaluation tools advertised by the assigned task. Interactive evaluation
+requires a research-enabled package and runtime; do not assume older packages or
+harnesses support it.
 
-If anything fails, use [Troubleshooting](submission-recovery.md) before spending again.
-For upload limits and detailed eligibility, consult the
-[funding reference](funding-and-scoring.md) and
-[source limits](source-and-build-rules.md). An additional source license is
-optional; do not select one unless you want one. Existing third-party licenses apply.
+## 3. Confirm verification and budget before execution
 
-<a id="6-optionally-publish-to-yukon"></a>
-<a id="6-publish-to-yukon"></a>
+The current dev verifier approves an **exact input profile per task**, including
+problem hash, runtime, model/reasoning, token/cost/time limits and approved signed
+runner/image. Changing a limit or model needs operator coordination; a smaller
+number is not automatically eligible. Report a mismatch before spending.
 
-## Optional Yukon publication
+Enable verification by selecting the dev endpoint and private token file before
+starting. Use `mac run` flags or a request JSON prepared
+from the current [run contract](https://github.com/Layr-Labs/enchantment/blob/main/docs/host-api.md)
+and [model recipe](https://github.com/Layr-Labs/enchantment/blob/main/tools/codex-harness/README.md).
+Set the selected catalog `snapshot`, harness path, explicit model and
+approved limits, and private credential-file path. Include:
 
-See [publication and recovery](artifact-sharing.md#optional-yukon-publication). This uses the existing receipt and does not start research.
-
-## Check journey progress
-
-After setup or a run transition, ask for a read-only status card:
-
-```bash
-openrsi-space journey list
-openrsi-space journey status --harness HARNESS_ID
-openrsi-space journey status --local-run LOCAL_RUN_PATH --json
-openrsi-space --state .openrsi journey status --evaluation EVALUATION_ID --json
+```json
+{
+  "attestation": {
+    "endpoint": "https://3.21.93.126",
+    "token_file": "/absolute/private/yukon-dev-token"
+  }
+}
 ```
 
-JSON includes the rendered `card` for your agent to display in chat. Run the
-command from the original workspace (or use its original `--state` directory).
-The station groups recorded runs into harness cards. With multiple records,
-`journey status` shows the overview; choose a harness or run explicitly. Lists
-use saved status, not live server queries. Only a selected remote run is refreshed.
-All run IDs are retained in JSON; an expanded card shows up to five runs.
-This collection covers the selected workspace, not every machine or account. Remote checks use your existing login and configured evaluator.
-It never starts, retries or publishes a run. Missing data is unknown, not zero;
-saved local status does not prove a process is still running. Execution, final
-verification and the local evidence precheck are separate observations. A passed
-precheck does not guarantee that a particular remote request is eligible.
+This is a **fragment**, not a complete run request. Use file references rather
+than embedding secrets. Selecting a credential file alone does not select its
+provider/model. Do not run the stock smoke script expecting proof acceptance:
+that script is a separate local test and does not enable verification.
 
-Before a run exists, discuss your idea and preparation with the agent; the CLI
-cannot infer those human decisions. Use `remote wait` for an ongoing remote run,
-rather than adding another polling loop.
+Confirm the human's limits and model access. Then start the prepared request:
+
+```sh
+openrsi-space mac run --request /absolute/run-request.json
+```
+
+This command can consume model quota. The host obtains and checks a server challenge
+before launching the measured execution. A local-only run cannot later acquire
+that challenge retroactively. The remote-rerun $20 allowance and local-cap matching
+rule do not apply: this path uses your own local model access, without a second
+platform-funded research run. Do not start a fallback paid run automatically.
+
+For a separately authorized local smoke test, use `--offline`; the offline
+harness must already have its dependencies available in the VM. For example:
+
+```sh
+openrsi-space mac run /absolute/offline-harness --problem ecdsa.fail --release v3 \
+  --offline --vcpus 1 --memory-mib 8192 --max-tokens 10000 --budget 1 --max-seconds 120
+```
+
+For subscription execution, `--codex-auth-file /absolute/private/auth.json` selects
+ChatGPT access. `--credentials-file` supplies an explicit API credential map.
+Use `--model`, `--provider`, `--reasoning-effort`, `--max-tokens`, `--budget` and
+`--max-seconds` to match the approved profile. Add both `--verifier-url` and
+`--verifier-token-file` to request remote verification. A request JSON and direct
+run flags cannot be mixed. The offline example above is local-only.
+
+## 4. Inspect the result and discuss the next experiment
+
+```sh
+openrsi-space mac runs
+openrsi-space mac show RUN_ID
+```
+
+For an active run, `openrsi-space mac cancel RUN_ID` requests cancellation; inspect the
+saved status before assuming shutdown. A stopped monitor is not proof of cancellation.
+
+Check execution, evaluation validity/score, recorded model usage and verification
+acceptance separately. `official: true` means this configured verifier accepted the
+proof; it does not yet create an OpenRSI dashboard or Yukon publication. Preserve
+reports, proof and acceptance files. Review what worked with your coding agent
+before authorizing another attempt.
+
+The existing `openrsi-space journey` station/cards track the remote-rerun workflow,
+not these Mac runs. Your coding agent can display a short phase card using the
+host's records. See [states and recovery](submission-states.md) for unconfirmed
+proof delivery or failures; a new research run is not the default recovery action.

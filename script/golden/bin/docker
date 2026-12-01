@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Label supported Docker creates and route the exact golden gateway image."""
+
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+GLOBAL_VALUES = {"--config", "--context", "-c", "--host", "-H", "--log-level", "-l",
+                 "--tlscacert", "--tlscert", "--tlskey"}
+GLOBAL_SWITCHES = {"--debug", "-D", "--tls", "--tlsverify"}
+BUILD_VALUES = {"--tag", "-t", "--platform", "--network", "--file", "-f", "--build-arg", "--label"}
+BUILD_SWITCHES = {"--pull", "--no-cache", "--quiet", "-q"}
+CONTAINER_VALUES = {"--name", "--platform", "--network", "--cap-drop", "--security-opt",
+                    "--pids-limit", "--memory", "--memory-swap", "--cpus", "--user", "-u",
+                    "--log-driver", "--ulimit", "--tmpfs", "--workdir", "-w", "--mount",
+                    "--env", "-e", "--entrypoint", "--pull", "--label"}
+CONTAINER_SWITCHES = {"--read-only", "--no-healthcheck", "--interactive", "-i",
+                      "--rm", "--detach", "-d", "--tty", "-t", "--init"}
+NETWORK_VALUES = {"--driver", "-d", "--subnet", "--gateway", "--opt", "-o", "--label"}
+NETWORK_SWITCHES = {"--internal", "--attachable", "--ipv6", "--ipv4"}
+FORWARDED = {"version", "info", "context inspect", "load", "image inspect", "image rm",
+             "start", "stop", "inspect", "exec", "rm", "network connect", "network rm"}
+
+
+def flags(args, values, switches):
+    options = []
+    while args and args[0].startswith("-") and args[0] != "-":
+        name, equals, value = args[0].partition("=")
+        args = args[1:]
+        if name == "--":
+            if equals:
+                raise ValueError(f"unsupported option {name}")
+            break
+        if name in values:
+            if not equals:
+                if not args or args[0].startswith("-"):
+                    raise ValueError(f"{name} needs a value")
+                value, args = args[0], args[1:]
+            options.append((name, value))
+        elif name in switches and (not equals or value in {"true", "false"}):
+            options.append((name, value if equals else None))
+        else:
+            raise ValueError(f"unsupported option {name}")
+    return options, args
+
+
+def encode(options):
+    return [f"{name}={value}" if value is not None else name for name, value in options]
+
+
+def rewrite(args, owner, bind_user, gateway_tag, endpoint):
+    global_options, rest = flags(args, GLOBAL_VALUES, GLOBAL_SWITCHES)
+    for option, value in global_options:
+        if (option in {"--host", "-H"} and value != endpoint) or option in {"--context", "-c"}:
+            raise ValueError("Docker command must use the selected daemon")
+    if not rest:
+        raise ValueError("missing Docker command")
+    operation, *args = rest
+    prefix = [*encode(global_options), operation]
+    if operation in {"image", "container", "network", "context"} and args:
+        operation = operation + " " + args[0]
+        prefix.append(args[0])
+        args = args[1:]
+    label = ("--label", "openrsi.golden=" + owner)
+    gateway = f"{owner}:gateway"
+
+    def scoped_tag(tag):
+        if tag == gateway_tag:
+            return gateway
+        if tag.startswith("openrsi-draft-gateway:"):
+            raise ValueError(f"unexpected Workspace gateway image tag {tag}")
+        return tag
+
+    if operation in {"build", "image build"}:
+        options, context = flags(args, BUILD_VALUES, BUILD_SWITCHES)
+        tag = [value for name, value in options if name in {"--tag", "-t"}]
+        if len(tag) != 1 or len(context) != 1:
+            raise ValueError("Docker build needs one image tag and one build context")
+        image = scoped_tag(tag[0])
+        options = [(name, image if name in {"--tag", "-t"} else value)
+                   for name, value in options if name != "--network" or image == gateway]
+        if image != gateway:
+            options += [("--network", "none"), ("--label", "openrsi.golden.kind=harness")]
+        return prefix + encode([*options, label]) + context, "gateway build" if image == gateway else None
+    if operation in {"create", "container create"}:
+        options, command = flags(args, CONTAINER_VALUES, CONTAINER_SWITCHES)
+        if not command:
+            raise ValueError("Docker container creation needs an image")
+        image = scoped_tag(command[0])
+        action = None
+        if image == gateway:
+            entrypoint = [value for name, value in options if name == "--entrypoint"]
+            if entrypoint != ["python"] or command[1:2] != ["/app/gateway.py"]:
+                raise ValueError("Workspace gateway entry point changed")
+            if bind_user and sum(name in {"--user", "-u"} for name, _ in options) != 1:
+                raise ValueError("Workspace gateway must pass one Docker user")
+            options = [(name, bind_user if bind_user and name in {"--user", "-u"} else value)
+                       for name, value in options]
+            command = [image, "/app/verify_provider.py", *command[2:]]
+            if bind_user:
+                action = "gateway user"
+        options = [(name, value) for name, value in options if name != "--pull"]
+        return prefix + encode([*options, label, ("--pull", "never")]) + command, action
+    if operation == "network create":
+        options, names = flags(args, NETWORK_VALUES, NETWORK_SWITCHES)
+        if len(names) != 1:
+            raise ValueError("Docker network create needs one name")
+        return prefix + encode([*options, label]) + names, None
+    if operation in FORWARDED:
+        return prefix + [scoped_tag(arg) for arg in args], None
+    raise ValueError(f"unsupported Docker operation: {operation}")
+
+
+if __name__ == "__main__":
+    docker = os.environ["GOLDEN_DOCKER"]
+    try:
+        owner = os.environ["GOLDEN_OWNER"]
+        args, action = rewrite(sys.argv[1:], owner, os.environ["GOLDEN_BIND_USER"],
+                               os.environ["GOLDEN_GATEWAY_TAG"], os.environ["DOCKER_HOST"])
+    except ValueError as error:
+        sys.exit(f"golden Docker adapter: {error}")
+    if action == "gateway user":
+        Path(os.environ["GOLDEN_GATEWAY_USER_MARKER"]).touch()
+    if action == "gateway build":
+        with open(os.environ["GOLDEN_GATEWAY_LOCK"], "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            cached = subprocess.run([docker, "image", "inspect", f"{owner}:gateway"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            if cached.returncode == 0:
+                sys.exit(0)
+            # The Docker CLI owns the lock until the first case build exits.
+            os.set_inheritable(lock.fileno(), True)
+            os.execv(docker, [docker, *args])
+    os.execv(docker, [docker, *args])

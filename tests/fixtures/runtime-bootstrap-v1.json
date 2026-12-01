@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "sequence": 1,
+  "id": "encrypted-scratch-v4-16g",
+  "label": "Encrypted scratch v4 \u00b7 16 GiB",
+  "host_api": 1,
+  "host_features": [
+    "run-names-v1"
+  ],
+  "dsmack_revision": "fc36bdd5143a36210c0db932fc46f3a1b3226160",
+  "os_image_hash": "aeca4bf574070c9fc0594561bd2d27f58e77f93fb5fd88566dae3599bd0d87bd",
+  "runtime_sha256": "fe73040b4560acd701bb8829ae6cccc1ec1324d7aadadd1cc1caf6156742dc24",
+  "publisher_public_key": "a417c33c4647bc47eb31193e1e139efc70417db2bffb6998f2317a59b8787cac",
+  "runner": {
+    "app_id": "SLDQ2GJ6TL.com.eigenlabs.openrsi.dev",
+    "cdhashes": [
+      "750fb2ff90bd2ee0f45e27eb939bbd0d6ca54be0c5fe980cceae9b1c845c6e64"
+    ]
+  },
+  "replaces": [
+    "2f29e559f46278ce57315e95aa31fd89956aa0cc9d93740a5b0e8697f43f03d6"
+  ],
+  "vm": {
+    "repository": "Layr-Labs/enchantment",
+    "tag": "dev-macos-arm64-encrypted-scratch-16g-2026-11-13",
+    "name": "openrsi-vm-encrypted-scratch-v4-16g-arm64.tar.gz",
+    "bytes": 239382266,
+    "sha256": "446f3bfdb024131963ed0659eec76ceea36c9f892759efee90deaab89b3200f0",
+    "root": "openrsi-vm-encrypted-scratch-v4-16g",
+    "files": {
+      "Image": {
+        "bytes": 42572288,
+        "sha256": "1b087f1ce2575352dea540829ee94bba6e76b7202eea4bc35ad80636c3a69927"
+      },
+      "admission.json": {
+        "bytes": 136,
+        "sha256": "4497ce72568a2fa7bd5775c8adddc83b8ef0624026ccdebfd840eb880a5a99c7"
+      },
+      "artifact-manifest.json": {
+        "bytes": 3886,
+        "sha256": "4381609b1fb22d6b827a7fc5cae8c9a5191529b097c437108c5e18ea60c25669"
+      },
+      "build.json": {
+        "bytes": 2165,
+        "sha256": "9b9ac3b36ede95604ad16c150fc23123b517d3563ec90ee514c90868eb26ea05"
+      },
+      "config-6.18.40-dstack": {
+        "bytes": 317315,
+        "sha256": "896f97a13a8b96da81d7f533ba868cd274eac005d92275c2e6df0cf80050ae47"
+      },
+      "digest.txt": {
+        "bytes": 65,
+        "sha256": "37c8e6c7f4dd1c3821f4930a045b6e00a5dedabc2187d3b205e58fbe6be718b8"
+      },
+      "disk-templates.json": {
+        "bytes": 2290,
+        "sha256": "baf14320750e850532437e619d6efd0517b5c33d98d0975e5fe8e93eeab2aabe"
+      },
+      "image-manifest.json": {
+        "bytes": 2003,
+        "sha256": "0652b3c018a0bb889cd17104c7a05b635b6de0cada93964dec284b6052b74faf"
+      },
+      "initramfs.cpio.gz": {
+        "bytes": 6411429,
+        "sha256": "4ed1a9743ef682269d1323491125ea63b08828003da2cbf81e140b81ff038c24"
+      },
+      "manifest.json": {
+        "bytes": 681,
+        "sha256": "cb5230be1f488e7b6ee91c46087ec223add3e7da3fcc919b90b63679b273ae05"
+      },
+      "metadata.json": {
+        "bytes": 796,
+        "sha256": "aa7b51d31a739b91285487177c28ce8eca77cc83c1c64cc158be6d7a3aeed461"
+      },
+      "policy.json": {
+        "bytes": 606,
+        "sha256": "86e15afc4a436fbd91ebf160e41334071b0a186aede801989d73a8375027f695"
+      },
+      "result-template.ext4": {
+        "bytes": 1073741824,
+        "sha256": "dc8bc5e4213de335c4d79cdeae4943ce295549f44bda398c0900af79ff03af91"
+      },
+      "rootfs.squashfs.verity": {
+        "bytes": 216481792,
+        "sha256": "3da1e07ab56e497887d8a3e0968232e9106774b22bc234c614a2dbaa3c1a7766"
+      },
+      "scratch-template.ext4": {
+        "bytes": 17179869184,
+        "sha256": "98caf69a0e8381259e2c8e1a7f6de99be3cad12f539923fc398af8c07420703e"
+      },
+      "sha256sum.txt": {
+        "bytes": 325,
+        "sha256": "aeca4bf574070c9fc0594561bd2d27f58e77f93fb5fd88566dae3599bd0d87bd"
+      }
+    }
+  },
+  "pins": {
+    "repository": "Layr-Labs/enchantment",
+    "tag": "dev-macos-arm64-encrypted-scratch-16g-2026-11-13",
+    "name": "runtime-pins.json",
+    "bytes": 45145,
+    "sha256": "f7b98399564b60f6a27f0b3dd4235725cbb3c9c964af92e98bd77f5b19abafdd"
+  },
+  "extractor": {
+    "repository": "Layr-Labs/enchantment",
+    "tag": "dev-macos-arm64-2026-11-13",
+    "name": "result-extractor-linux-arm64.docker.tar.gz",
+    "bytes": 148913614,
+    "sha256": "41b04f853aec4f077051b40bbd0a5d08f4c12efcd8d94781426758a41021ae71",
+    "image": "sha256:34277f8fe3c10cb033089d03cf0379191108a008a2b0af6bb6ce4a1041b71a6a"
+  }
+}
