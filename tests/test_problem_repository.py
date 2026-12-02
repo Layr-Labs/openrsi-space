@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from openrsi_space.common import OpenRSIError
 from openrsi_space.challenge.repository import discover, installed, pull, sync
@@ -99,3 +100,23 @@ class ProblemRepositoryTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(main(["--state", str(self.state), "problem", *command]), 0)
             self.assertIn("experimental", output.getvalue())
+
+    def test_sync_cannot_change_an_existing_ecdsa_submission_contract(self):
+        from harness_fixture import create_harness
+        from openrsi_space.client.evaluations import request_body
+        from openrsi_space.client.local_check import request_identity
+        self.enterContext(patch.dict("os.environ", {"OPENRSI_STATE": str(self.state)}))
+        harness = self.root / "harness"
+        create_harness(harness)
+        before = request_body(harness, "https://verifier.example.test")
+        definition = self.repo / "problems/stable/definition.json"
+        data = json.loads(definition.read_text())
+        data.update(id="ecdsa.fail", release="v99")
+        definition.write_text(json.dumps(data))
+        self.commit()
+        self.sync()
+        self.assertEqual(installed(self.state)["problems"][0]["release"], "v99")
+        after = request_body(harness, "https://verifier.example.test")
+        self.assertEqual(after["problem_set"], before["problem_set"])
+        self.assertEqual(request_identity(after), request_identity(before))
+        self.assertEqual(after["problem_set"][0]["release"], "v1")
