@@ -10,6 +10,9 @@ description = "Public OpenRSI solver tools, challenge contract, and Yukon receip
 requires-python = ">=3.11"
 dependencies = ["PyYAML>=6.0.3", "python-dotenv==1.2.4"]
 
+[dependency-groups]
+test = ["hypothesis==6.151.9"]
+
 [project.scripts]
 openrsi-space = "openrsi_space.cli:main"
 
