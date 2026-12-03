@@ -42,7 +42,7 @@ def source_digest(folder):
     return hashlib.sha256(json.dumps(hashes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def discover(checkout, *, repository=REPOSITORY, commit, include_beta=True):
+def discover(checkout, *, repository=REPOSITORY, commit, include_beta=False):
     """One entry per source problem, irrespective of remote runtime availability."""
     if not SHA.fullmatch(commit):
         raise OpenRSIError("Problem discovery requires an exact repository commit.")
@@ -73,7 +73,7 @@ def discover(checkout, *, repository=REPOSITORY, commit, include_beta=True):
     return {"version": 1, "repository": {"url": repository, "commit": commit}, "problems": entries}
 
 
-def sync(state, *, ref="main", include_beta=True, repository=REPOSITORY):
+def sync(state, *, ref="main", include_beta=False, repository=REPOSITORY):
     """Resolve a ref once and keep an immutable, checksummed source snapshot."""
     root = Path(state) / "problem-repository"
     root.mkdir(parents=True, exist_ok=True)

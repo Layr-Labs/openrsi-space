@@ -37,11 +37,11 @@ def build_parser():
         group = commands.add_parser(kind)
         sub = group.add_subparsers(dest="operation", required=True)
         if kind == "problem":
-            listing = sub.add_parser("list", help="List synced stable and beta problem sources.")
+            listing = sub.add_parser("list", help="List synced problem sources.")
             listing.add_argument("--server", action="store_true", help="List the remote server's runnable problem contracts.")
             sync = sub.add_parser("sync", help="Download problem sources directly from openrsi-problems; no model calls.")
             sync.add_argument("--ref", default="main", help="Repository branch, tag or exact commit.")
-            sync.add_argument("--stable-only", action="store_true", help="Exclude beta problems from discovery.")
+            sync.add_argument("--include-beta", action="store_true", help="Include beta problems; otherwise sync stable problems only.")
             pull = sub.add_parser("pull", help="Copy a synced problem source into a new editable folder.")
             pull.add_argument("id")
             pull.add_argument("--output", type=Path, required=True)

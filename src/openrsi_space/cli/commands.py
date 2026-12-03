@@ -324,7 +324,7 @@ def dispatch(args):
             from openrsi_space.challenge.catalog import clone_problem, develop, get_problem, initial_problems
             if args.operation == "sync":
                 from openrsi_space.challenge.repository import sync
-                print(json.dumps(sync(state, ref=args.ref, include_beta=not args.stable_only), indent=2))
+                print(json.dumps(sync(state, ref=args.ref, include_beta=args.include_beta), indent=2))
             elif args.operation == "pull":
                 from openrsi_space.challenge.repository import pull
                 print(json.dumps(pull(state, args.id, args.output.resolve()), indent=2))
@@ -342,7 +342,7 @@ def dispatch(args):
                     from openrsi_space.challenge.repository import installed
                     print(json.dumps(installed(state)["problems"], indent=2))
                 else:
-                    print("Run `openrsi-space problem sync` to discover stable and beta repository problems; "
+                    print("Run `openrsi-space problem sync` to discover stable repository problems (add --include-beta for beta); "
                           "showing the installed legacy contract.", file=sys.stderr)
                     print(json.dumps(initial_problems(), indent=2))
             elif args.operation == "show":

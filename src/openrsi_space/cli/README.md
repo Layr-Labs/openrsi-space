@@ -9,13 +9,14 @@ Problem sources come directly from `Layr-Labs/openrsi-problems`:
 ```sh
 openrsi-space problem sync
 openrsi-space problem list
+openrsi-space problem sync --include-beta
 openrsi-space problem pull consensus-fast-full --output ./consensus-fast
 openrsi-space problem list --server
 ```
 
-Sync includes `problems/` and `beta/`, resolves `--ref` (default `main`) to an exact
-commit, and preserves earlier source snapshots. Use `--stable-only` to omit beta
-sources. It downloads inert source; it does not build evaluators, run models or
+Sync discovers stable sources under `problems/` by default. Add `--include-beta`
+to also discover `beta/`. It resolves `--ref` (default `main`) to an exact commit
+and preserves earlier source snapshots. It downloads inert source; it does not build evaluators, run models or
 approve remote execution. Pull creates an editable copy and reports the matching
 authoring tools checkout. Existing output directories are never overwritten.
 
