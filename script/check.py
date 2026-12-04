@@ -19,19 +19,21 @@ CHECK = Path(__file__).resolve()
 ROOT = CHECK.parents[1]
 
 
-def run(*args, cwd=ROOT, env=None, stdout=None):
-    subprocess.run(args, cwd=cwd, env=env, stdout=stdout, check=True)
+def run(*args, cwd=ROOT, stdout=None):
+    subprocess.run(args, cwd=cwd, stdout=stdout, check=True)
 
 
 class WorkerProgress:
-    finished = False
+    def __init__(self, stream):
+        self.stream = stream
+        self.finished = False
 
     def write(self, text):
         if not self.finished:
-            sys.stderr.write(text)
+            self.stream.write(text)
 
     def flush(self):
-        sys.stderr.flush()
+        self.stream.flush()
 
     def finish(self):
         self.finished = True
@@ -71,7 +73,7 @@ def test_runner(**options):
 def run_worker(module, expected, report_path, import_path):
     sys.path[:] = json.loads(import_path)
     # Discovery already emitted import output in serial order.
-    with tempfile.TemporaryFile(mode="w+") as output, redirect_stdout(output), redirect_stderr(output):
+    with open(os.devnull, "w", encoding="utf-8") as output, redirect_stdout(output), redirect_stderr(output):
         loader = unittest.TestLoader()
         suite = loader.loadTestsFromName(module)
     if loader.errors or suite.countTestCases() != int(expected):
@@ -79,7 +81,7 @@ def run_worker(module, expected, report_path, import_path):
             print(error, file=sys.stderr)
         print(f"{module} did not load the expected {expected} tests.", file=sys.stderr)
         return 1
-    runner = test_runner(stream=WorkerProgress(), resultclass=WorkerResult)
+    runner = test_runner(stream=WorkerProgress(sys.stderr), resultclass=WorkerResult)
     result = runner.run(suite)
     report = {
         "tests_run": result.testsRun,
@@ -112,7 +114,7 @@ async def run_worker_process(*args, stdout=None, stderr=None):
                 if os.name == "posix":
                     try:
                         os.killpg(process.pid, signal.SIGKILL)
-                    except PermissionError:
+                    except (PermissionError, ProcessLookupError):
                         process.kill()
                 else:
                     process.kill()
@@ -276,7 +278,8 @@ async def supervise_workers(check, *args):
     finally:
         for sig, previous in handled_signals.items():
             loop.remove_signal_handler(sig)
-            signal.signal(sig, previous)
+            if previous is not None:
+                signal.signal(sig, previous)
 
 
 def test_exit_code(tests_run, skipped, successful):
@@ -288,11 +291,13 @@ def test_exit_code(tests_run, skipped, successful):
 
 
 def run_tests(jobs):
-    if jobs == 1:
+    limit = jobs if jobs is not None else max(1, os.cpu_count() or 1)
+    if limit == 1:
         return asyncio.run(supervise_workers(run_worker_process, "-m", "unittest", "discover", "-s", "tests"))
+    index = 0 if sys.flags.safe_path else 1
     if not sys.flags.safe_path:
         sys.path[0] = str(ROOT)
-    sys.path[1:1] = [str(ROOT / name) for name in ("src", "tests")]
+    sys.path[index:index] = [str(ROOT / name) for name in ("src", "tests")]
     loader = ModuleLoader()
     suite = loader.discover("tests")
     if loader.serial or loader.errors or not loader.targets or (
@@ -300,7 +305,6 @@ def run_tests(jobs):
     ):
         result = test_runner().run(suite)
         return test_exit_code(result.testsRun, len(result.skipped), result.wasSuccessful())
-    limit = jobs if jobs is not None else max(1, os.cpu_count() or 1)
     with tempfile.TemporaryDirectory(prefix="openrsi-test-") as directory:
         return asyncio.run(supervise_workers(
             parallel_checks, loader.targets, min(len(loader.targets), limit), Path(directory)))

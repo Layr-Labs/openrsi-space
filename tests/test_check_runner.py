@@ -96,6 +96,53 @@ class CheckRunnerTests(unittest.TestCase):
             """)
         self.assert_parity()
 
+    def test_redirected_stderr_keeps_unittest_progress(self):
+        self.write_test("redirect", """
+            from contextlib import redirect_stderr
+            from io import StringIO
+            import unittest
+
+            class SetupRedirect(unittest.TestCase):
+                def setUp(self):
+                    captured = StringIO()
+                    self.addCleanup(lambda: print(repr(captured.getvalue())))
+                    self.enterContext(redirect_stderr(captured))
+
+                def test_failure(self):
+                    self.fail("redirected by setUp")
+
+            class SubtestRedirect(unittest.TestCase):
+                def test_error(self):
+                    captured = StringIO()
+                    with redirect_stderr(captured), self.subTest():
+                        raise RuntimeError("redirected around subTest")
+                    print(repr(captured.getvalue()))
+        """)
+        self.assert_parity()
+
+    def test_safe_path_prefers_repo_modules_over_pythonpath(self):
+        source = self.root / "src"
+        stale = self.root / "stale"
+        for directory in (source, stale):
+            directory.mkdir()
+            (directory / "example_module.py").write_text(f"ORIGIN = {directory.name!r}\n")
+        self.write_test("imports", """
+            import unittest
+            from example_module import ORIGIN
+
+            class Cases(unittest.TestCase):
+                def test_origin(self):
+                    self.assertEqual(ORIGIN, "src")
+        """)
+        env = {**self.env, "PYTHONPATH": str(stale)}
+        args = ("-B", "-P", "script/check.py", "--unittest")
+        serial = self.run_python(*args, "--jobs", "1", env=env)
+        parallel = self.run_python(*args, env=env)
+        self.assertEqual(serial.returncode, 0, serial.stderr)
+        self.assertEqual(parallel.returncode, serial.returncode, parallel.stderr)
+        self.assertEqual(parallel.stdout, serial.stdout)
+        self.assertEqual(self.normalized(parallel.stderr), self.normalized(serial.stderr))
+
     def test_module_fixture_skip_and_error_counts_match_unittest(self):
         for name, error in (("a", "unittest.SkipTest"), ("b", "RuntimeError")):
             self.write_test(name, f"""
