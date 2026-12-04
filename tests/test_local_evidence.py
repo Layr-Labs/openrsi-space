@@ -1,12 +1,19 @@
 """Private evidence export uses only a selected local run's recorded events."""
 import json
+from pathlib import Path
+import unittest
 from unittest.mock import patch
-from test_local_check import LocalCheckTests
+import test_local_check
+from openrsi_space.client.local_check import recorded_events
 from openrsi_space.client.local_evidence import bundle
-from openrsi_space.common import OpenRSIError
+from openrsi_space.common import OpenRSIError, canonical
 
 
-class EvidenceExportTests(LocalCheckTests):
+class EvidenceExportTests(unittest.TestCase):
+    setUp = test_local_check.LocalCheckTests.setUp
+    save = test_local_check.LocalCheckTests.save
+    exchanges = test_local_check.LocalCheckTests.exchanges
+
     def rejection_trace(self):
         from copy import deepcopy
         self.record['data']['configuration']['repository'] = {'commit': '1'*40}
@@ -108,10 +115,14 @@ class EvidenceExportTests(LocalCheckTests):
                     raise HTTPFailure(404)
                 return json.dumps(binding).encode()
             with patch('openrsi_space.client.local_evidence.bundle', return_value=doc), \
+                    patch('openrsi_space.client.local_evidence.canonical', wraps=canonical) as encode, \
                     patch('openrsi_space.client.transport.solver_fetch', side_effect=fetch):
                 attach(client, self.body, {'record_path': str(self.path)})
+            encode.assert_called_once_with(doc)
             self.assertEqual(len(calls), 1 if exists else 2)
-            self.assertEqual(calls[0][1], {})
+            self.assertEqual(calls[0], ('/local-evidence/' + digest(doc), {}))
+            if not exists:
+                self.assertEqual(calls[1], ('/local-evidence', {'document': doc}))
             self.assertEqual(self.body['local_evidence'], digest(doc))
 
     def test_old_skipped_decision_cannot_omit_evidence_upload(self):
@@ -145,6 +156,7 @@ class EvidenceExportTests(LocalCheckTests):
     def test_exports_only_same_run_known_events_with_model_payloads(self):
         self.record['data']['configuration']['repository']={'commit':'1'*40}
         self.event['data']['normalized_usd']=100
+        self.event['data']['credentials'] = 'DO-NOT-UPLOAD'
         self.save()
         events=[*self.exchanges(self.event),
                 {**self.event,'run_id':'other-run','sequence':4},
@@ -181,14 +193,106 @@ class EvidenceExportTests(LocalCheckTests):
 
     def test_private_bundle_limit_includes_envelope_and_rejects_overflow(self):
         from openrsi_space.client.local_evidence import MAX_BYTES
-        from openrsi_space.common import canonical
         self.assertEqual(MAX_BYTES, 192 * 1024 * 1024)
         self.record['data']['configuration']['repository'] = {'commit': '1'*40}
         self.event['data']['normalized_usd'] = 100
         self.save()
-        size = len(canonical(bundle(self.path, self.body)))
+        document = bundle(self.path, self.body)
+        size = len(canonical(document))
         with patch('openrsi_space.client.local_evidence.MAX_BYTES', size):
             self.assertEqual(len(canonical(bundle(self.path, self.body))), size)
         with patch('openrsi_space.client.local_evidence.MAX_BYTES', size - 1):
-            with self.assertRaisesRegex(OpenRSIError, '192 MiB'):
+            with self.assertRaisesRegex(OpenRSIError, '^Private local evidence exceeds 192 MiB'):
                 bundle(self.path, self.body)
+        event_size = sum(len(canonical(event)) for event in document['events'])
+        with patch('openrsi_space.client.local_evidence.MAX_BYTES', event_size - 1):
+            with self.assertRaisesRegex(OpenRSIError, '^Private local evidence exceeds the upload limit'):
+                bundle(self.path, self.body)
+
+    def test_standard_bundle_opens_each_input_once(self):
+        self.record['data']['configuration']['repository'] = {}
+        self.save()
+        with patch.object(Path, 'open', autospec=True, side_effect=Path.open) as opens:
+            bundle(self.path.parent, self.body)
+        self.assertEqual([call.args[0] for call in opens.call_args_list], [
+            self.path.parent / 'run.json', self.path, self.path.parent / 'usage/events.jsonl',
+        ])
+
+    def test_large_log_preserves_projection_and_exact_event_limit(self):
+        self.record['data']['configuration']['repository'] = {'commit': '1'*40}
+        self.record['data']['usage']['model_requests'] = 1000
+        self.save()
+        log = self.path.parent / 'usage/events.jsonl'
+        response = 'Recorded response • ' * 500
+        with log.open('w', encoding='utf-8', newline='\r\n') as stream:
+            for i in range(1000):
+                request, reply, accounting = self.exchanges({
+                    **self.event, 'request_id': f'call-{i}', 'sequence': 3 * i + 3,
+                })
+                reply['data'].update(response=response, unexported='drop me')
+                for event in (request, reply, accounting):
+                    stream.write(json.dumps(event, ensure_ascii=False) + '\n')
+            for sequence in range(3001, 6001):
+                stream.write(json.dumps({
+                    'run_id': self.event['run_id'], 'kind': 'evaluation.completed', 'sequence': sequence,
+                    'data': {'score': 1, 'internal': 'drop me'},
+                }) + '\n')
+        retained = recorded_events(self.path, self.event['run_id'])
+        exported = bundle(self.path.parent, self.body)['events']
+        self.assertEqual(len(exported), 6000)
+        self.assertEqual(exported[1]['data']['response'], response)
+        self.assertEqual(retained[1]['data']['unexported'], 'drop me')
+        self.assertEqual(exported[-1]['data'], {'score': 1})
+        for raw, projected in zip(retained, exported):
+            self.assertEqual(projected, {**raw, 'data': {
+                key: value for key, value in raw['data'].items() if key not in ('unexported', 'internal')
+            }})
+        with log.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({**self.event, 'kind': 'evaluation.completed', 'sequence': 6001}) + '\n')
+        with self.assertRaisesRegex(OpenRSIError, '^Local evidence exceeds 6000 events;'):
+            bundle(self.path, self.body)
+
+    def test_export_line_limit_checks_ignored_events_after_readiness(self):
+        self.record['data']['configuration']['repository'] = {}
+        self.save()
+        log = self.path.parent / 'usage/events.jsonl'
+        with log.open('ab') as stream:
+            stream.write(b'{"run_id":"other","padding":"' + b'x' * 3000 + b'"}\n')
+        with patch('openrsi_space.client.local_evidence.MAX_BYTES', 2000):
+            with self.assertRaisesRegex(OpenRSIError, '^A local event exceeds 192 MiB'):
+                bundle(self.path, self.body)
+            self.record['data']['usage']['model_requests'] = 2
+            self.path.write_text(json.dumps(self.record))
+            with self.assertRaisesRegex(ValueError, '^retained exchanges do not match'):
+                bundle(self.path, self.body)
+
+    def test_binary_ready_log_can_fail_legacy_text_decoding(self):
+        self.record['data']['configuration']['repository'] = {}
+        self.save()
+        log = self.path.parent / 'usage/events.jsonl'
+        original = log.read_bytes()
+        for extra, error, message in (
+            (b'\xef\xbb\xbf{"run_id":"other"}\n', json.JSONDecodeError, 'Unexpected UTF-8 BOM'),
+            (b'{"run_id":"other","raw":"\xed\xa0\x80"}\n', UnicodeDecodeError, 'invalid continuation byte'),
+            (b'{"run_id":"other"}\r\r\n', json.JSONDecodeError, 'Expecting value'),
+        ):
+            with self.subTest(extra=extra):
+                log.write_bytes(original + extra)
+                self.assertEqual(len(recorded_events(self.path, self.event['run_id'])), 3)
+                with self.assertRaisesRegex(error, message):
+                    bundle(self.path, self.body)
+
+    def test_export_resolves_record_link_before_selecting_log(self):
+        self.record['data']['configuration']['repository'] = {}
+        self.save()
+        wrapper = self.path.parent / 'run.json'
+        alias = self.path.parent / 'alias'
+        (alias / 'usage').mkdir(parents=True)
+        (alias / 'record.json').symlink_to(self.path)
+        metadata = json.loads(wrapper.read_text())
+        metadata['record_path'] = str(alias / 'record.json')
+        wrapper.write_text(json.dumps(metadata))
+        events = self.exchanges(self.event)
+        events[1]['data']['response'] = 'Readiness log alongside the alias'
+        (alias / 'usage/events.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
+        self.assertEqual(bundle(wrapper, self.body), bundle(self.path, self.body))

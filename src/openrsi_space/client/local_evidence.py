@@ -3,53 +3,86 @@
 This is a solver-authored claim. It is not an attestation or a replay proof.
 """
 from openrsi_space.compatibility import EVIDENCE_PROTOCOL
+import hashlib
 import json
 import sys
 import uuid
 from pathlib import Path
 from openrsi_space.common import OpenRSIError, canonical
+from openrsi_space.contracts.local_evidence import KINDS, validate_exchanges
 from openrsi_space.contracts.results import digest
-from .local_check import validate_record, _record
+from .local_check import _EventLog, _record, _validate_record
 
 MAX_BYTES = 192 * 1024 * 1024
-KINDS = {'model.request','model.response','model.accounting','evaluation.completed'}
+PAYLOAD_KEYS = {
+    'model.request': {'model', 'provider', 'operation', 'request'},
+    'model.response': {'model', 'provider', 'operation', 'status', 'content_type', 'response'},
+    'model.accounting': {'model', 'provider', 'status', 'accounting_method', 'total_tokens',
+                         'input_tokens', 'output_tokens', 'normalized_usd', 'billed_usd', 'billing_source',
+                         'upstream_request_id'},
+    'evaluation.completed': {'status', 'score', 'metrics'},
+}
+
+
+def _project(event):
+    keys = PAYLOAD_KEYS[event['kind']]
+    return {'kind': event['kind'], 'request_id': event.get('request_id'), 'sequence': event.get('sequence'),
+            'data': {k: v for k, v in event.get('data', {}).items() if k in keys}}
+
+
+def _check_line_limit():
+    raise OpenRSIError('A local event exceeds 192 MiB. Use a shorter readiness test.')
+
+
+def _text_events(path, run_id):
+    with (path.parent / 'usage/events.jsonl').open() as stream:
+        for line in stream:
+            if len(line.encode()) > MAX_BYTES:
+                _check_line_limit()
+            event = json.loads(line)
+            if event.get('run_id') == run_id and event.get('kind') in KINDS:
+                item = _project(event)
+                yield item, len(canonical(item))
+
+
+def _validated_events(log):
+    # Exchange checks use only the allowed keys. Readiness already checked each full event.
+    for index, (event, size) in enumerate(zip(log.events, log.sizes)):
+        if index == log.oversized_at:
+            _check_line_limit()
+        item = _project(event)
+        if len(item['data']) != len(event['data']):
+            size = len(canonical(item))
+        yield item, size
+    if log.oversized_at == len(log.events):
+        _check_line_limit()
 
 
 def bundle(path, body):
-    check = validate_record(Path(path), body)
-    record_path, record = _record(Path(check['record_path']))
-    events = []
-    size = 0
-    with (record_path.parent / 'usage/events.jsonl').open() as stream:
-        for line in stream:
-            if len(line.encode()) > MAX_BYTES:
-                raise OpenRSIError('A local event exceeds 192 MiB. Use a shorter readiness test.')
-            event = json.loads(line)
-            if event.get('run_id') != check['run_id'] or event.get('kind') not in KINDS:
-                continue
-            # Only known runtime event payloads, never environment, headers, local
-            # login files, arbitrary paths, generated circuits or a whole archive.
-            data = event.get('data', {})
-            keys = {'model.request': {'model','provider','operation','request'},
-                    'model.response': {'model','provider','operation','status','content_type','response'},
-                    'model.accounting': {'model','provider','status','accounting_method','total_tokens',
-                                         'input_tokens','output_tokens','normalized_usd','billed_usd','billing_source',
-                                         'upstream_request_id'},
-                    'evaluation.completed': {'status','score','metrics'}}[event['kind']]
-            item = {'kind':event['kind'], 'request_id':event.get('request_id'), 'sequence':event.get('sequence'),
-                    'data':{k:v for k,v in data.items() if k in keys}}
-            size += len(canonical(item))
-            if size > MAX_BYTES or len(events) >= 6000:
-                raise OpenRSIError('Private local evidence exceeds the upload limit. Run a shorter local readiness test; logs are not silently truncated.')
-            events.append(item)
+    log = _EventLog(MAX_BYTES)
+    check, record = _validate_record(log, Path(path), body)
+    record_path = Path(check['record_path'])
+    export_path = record_path.expanduser().resolve()
+    if 'record_path' in record or export_path.parent != record_path.parent.resolve():
+        export_path, record = _record(record_path)
+        log.needs_text_read = True
+    source = (_text_events(export_path, check['run_id']) if log.needs_text_read else _validated_events(log))
+    events, size = [], 0
+    for item, item_size in source:
+        size += item_size
+        if size > MAX_BYTES or len(events) >= 6000:
+            raise OpenRSIError('Private local evidence exceeds the upload limit. Run a shorter local readiness test; logs are not silently truncated.')
+        events.append(item)
     document = {'protocol':EVIDENCE_PROTOCOL, 'source_digest':body['source']['digest'],
                 'problem_digest':digest(body['problem_set']), 'models':check['models'],
                 'run_id':check['run_id'], 'runtime_revision':record['data']['configuration']['repository'].get('commit') or 'unknown',
-                'status':check['local_run_status'], 'events':events, 'local_budget_cap_usd':check['local_budget_cap_usd']}
-    from openrsi_space.contracts.local_evidence import validate_exchanges
-    validate_exchanges(events, check['models'])
-    if len(canonical(document)) > MAX_BYTES:
+                'status':check['local_run_status'], 'events':[], 'local_budget_cap_usd':check['local_budget_cap_usd']}
+    if log.needs_text_read:
+        validate_exchanges(events, check['models'])
+    # The empty array already accounts for the brackets. Add its items and commas.
+    if len(canonical(document)) + size + len(events) - 1 > MAX_BYTES:
         raise OpenRSIError('Private local evidence exceeds 192 MiB. Use a shorter local readiness run.')
+    document['events'] = events
     return document
 
 
@@ -71,7 +104,10 @@ def attach(client, body, local_check):
     from . import transport
     print('Preparing local-run evidence; no remote inference has started.',file=sys.stderr,flush=True)
     document = bundle(local_check.get('local_run_path') or local_check['record_path'], body)
-    expected = digest(document)
+    raw_document = canonical(document)
+    size = len(raw_document)
+    expected = hashlib.sha256(raw_document).hexdigest()
+    del raw_document
     reused = False
     try:
         try:
@@ -80,7 +116,7 @@ def attach(client, body, local_check):
         except transport.HTTPFailure as error:
             if error.status != 404:
                 raise
-            print(f'Uploading local-run evidence ({len(canonical(document))/1048576:.1f} MiB)...',
+            print(f'Uploading local-run evidence ({size/1048576:.1f} MiB)...',
                   file=sys.stderr, flush=True)
             reply = json.loads(transport.solver_fetch(client.base, '/local-evidence', client.bearer, document=document))
     except transport.HTTPFailure as error:
