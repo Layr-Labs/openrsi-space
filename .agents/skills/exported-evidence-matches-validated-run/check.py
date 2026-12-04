@@ -50,9 +50,9 @@ DEFAULT_JAR = Path.home() / f".local/share/tlaplus/tla2tools-{TLA2TOOLS_VERSION}
 HOMEBREW_JAVA = Path("/opt/homebrew/opt/openjdk/bin/java")
 JAR = "tla2tools.jar"  # the verified copy's name in the private folder
 # All that Java inherits: no JAVA_TOOL_OPTIONS, _JAVA_OPTIONS or JDK_JAVA_OPTIONS to add flags or agents,
-# no HOME, no secrets.
+# no HOME, no temp folder (tlc names its own), no secrets.
 JAVA_ENV = {name: value for name, value in os.environ.items()
-            if name in ("PATH", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "LANG", "LC_ALL", "LC_CTYPE")}
+            if name in ("PATH", "SYSTEMROOT", "LANG", "LC_ALL", "LC_CTYPE")}
 JAVA_VERSION_SECONDS, TLC_SECONDS = 30, 120  # a TLC run here takes about a second
 
 BOUNDS = {"Generations": 2}
@@ -326,13 +326,16 @@ def tlc(java, private, work, name, constants, invariant):
     config, log = cfg_text(constants, invariant), work / f"{name}.out"
     (private / f"{name}.cfg").write_text(config, encoding="utf-8")
     write_new(work / f"{name}.cfg", config)
-    # Every path is relative to cwd=private. NO_STATISTICS: TLC must not report this run to tlapl.us.
+    # TLC's arguments are relative to cwd=private. Its home and temp folder are the ones `tools` made there:
+    # the home's esc.txt keeps TLC from reporting this run to tlapl.us, and the standard modules TLC copies
+    # out of the jar land in the private temp folder, not the shared one.
     # errors="replace": output that is not UTF-8 must still reach the log.
-    result = subprocess.run([java, "-XX:+UseParallelGC", "-Dutil.ExecutionStatisticsCollector.id=NO_STATISTICS",
+    tmp = str(private / "tmp")
+    result = subprocess.run([java, "-XX:+UseParallelGC", f"-Duser.home={private / 'home'}", f"-Djava.io.tmpdir={tmp}",
                              "-jar", JAR, "-workers", "1", "-metadir", f"meta/{name}",
                              "-config", f"{name}.cfg", SPEC.name],
-                            cwd=private, env=JAVA_ENV, timeout=TLC_SECONDS,
-                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+                            cwd=private, env={**JAVA_ENV, "TMPDIR": tmp, "TEMP": tmp, "TMP": tmp},
+                            timeout=TLC_SECONDS, capture_output=True, text=True, encoding="utf-8", errors="replace")
     write_new(log, result.stdout + result.stderr)
     broken = re.findall(r"Invariant (\w+) is violated", result.stdout)
     if "TypeOK" in broken:
@@ -349,7 +352,8 @@ def tlc(java, private, work, name, constants, invariant):
 
 
 def tools(private):
-    """A JDK's java, once the folder `private` holds what TLC runs from: the pinned tla2tools.jar and the model.
+    """A JDK's java, once the folder `private` holds what TLC runs from: the pinned tla2tools.jar, the model,
+    and a home and a temp folder for TLC.
     Java runs the bytes that were hashed, so the jar cannot change between the hash and the
     launch, and from a folder with no CommunityModules.jar, which the jar's manifest would load."""
     java_home = os.environ.get("JAVA_HOME")
@@ -380,6 +384,11 @@ def tools(private):
                  f"({TLA2TOOLS_SHA256}).")
         (private / JAR).write_bytes(contents)
         shutil.copy(SPEC, private / SPEC.name)
+        # tla2tools 1.7.4 reports a run unless ~/.tlaplus/esc.txt is absent or says NO_STATISTICS. Setting
+        # -Dutil.ExecutionStatisticsCollector.id, to any value, turns the report on.
+        for folder in ("tmp", "home", "home/.tlaplus"):
+            (private / folder).mkdir(mode=0o700)
+        (private / "home/.tlaplus/esc.txt").write_text("NO_STATISTICS\n", encoding="utf-8")
     except (OSError, subprocess.TimeoutExpired) as error:
         fail(f"Cannot run Java, read the jar, or copy the jar and the model: {error}")
     return java
