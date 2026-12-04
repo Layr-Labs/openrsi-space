@@ -130,8 +130,8 @@ def statements(body):
 
 
 def opened(node):
-    """What each `with` block inside node opens."""
-    return [ast.unparse(n.items[0].context_expr) for n in ast.walk(node) if isinstance(n, ast.With)]
+    """What each `with` block inside node opens, every item of a multi-item `with` included."""
+    return [ast.unparse(item.context_expr) for n in ast.walk(node) if isinstance(n, ast.With) for item in n.items]
 
 
 def tests(node):
@@ -722,7 +722,7 @@ def main():
 
     try:
         facts = read_facts(REPO)
-    except (OutOfSync, OSError, SyntaxError) as error:
+    except (OutOfSync, OSError, SyntaxError, UnicodeDecodeError) as error:  # a covered file that is not UTF-8
         print(f"OUT OF SYNC: {error}. See 'Update the check when the code changes' in SKILL.md.")
         return 2
     print("Code facts: " + show(facts))

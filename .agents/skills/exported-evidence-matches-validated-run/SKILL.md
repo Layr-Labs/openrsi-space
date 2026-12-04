@@ -38,7 +38,13 @@ Every path starts the same way: `_check_record_metadata` reads `record.json` onc
 | binary fallback | The locale's text encoding is not UTF-8 (Python 3.12 on Windows without UTF-8 mode, for one), or the text has a bare carriage return or a line of exactly 192 MiB (`:59`, `:64-65`) | `usage/events.jsonl`, a second time (`:103-104`) |
 | separate export | `record.json` is a link to a file in another folder, or the record itself has a `record_path` that names another record (`:117-118`) | `record.json` and `usage/events.jsonl`, both a second time (`:120-122`) |
 
-A bare carriage return selects the binary fallback but never uploads: the text reread splits the line at it, and `json.loads` raises.
+A bare carriage return selects the binary fallback on every locale, UTF-8 macOS and Linux included. What happens next depends on where it sits:
+
+- **Last byte of the file, in place of the final line feed:** the run uploads. `check_recorded_calls` reads bytes and takes the carriage return as trailing JSON whitespace; `_read_export_events` reads text with universal newlines and takes it as the line end. Both pass.
+- **Inside one event's JSON whitespace:** `check_recorded_calls` passes. On a still folder the text reread splits the line there and `json.loads` raises, so nothing uploads. If another process replaces the transcript with a clean, `\n`-terminated generation 2 between the two reads, `_read_export_events` reads and uploads generation 2.
+- **In place of the line feed between two events:** `check_recorded_calls` itself raises (`Extra data`), so nothing uploads.
+
+So the `concurrent-update` finding below does not need a non-UTF-8 locale. These three were seen by hand on the real `bundle`; `--repro` has no carriage-return case.
 
 ## How the check reads the code
 
