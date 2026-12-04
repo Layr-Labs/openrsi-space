@@ -3,8 +3,9 @@
 
 Reads four code facts from the client, runs TLC on ExportedEvidenceMatchesValidatedRun.tla for
 each configuration, and prints one verdict per configuration.
-Exit 0: the rule holds. Exit 1: the rule breaks (see the report), or --repro
-shows the real bundle exporting files that validation never read.
+Exit 0: the rule holds. Exit 1: the rule breaks (see the report), --repro
+shows the real bundle exporting files that validation never read, or --prove
+finds a result that is not the known one or a seeded break that is not caught.
 Exit 2: setup error, a covered file that differs from its pinned SHA-256, code
 the script does not recognize, a fixture that no longer drives the code, a TLC
 run with no clear result, or a model that cannot reach the states its rule is about.
@@ -18,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -43,6 +45,7 @@ COVERED_FILES = {
 # The one TLC release this check runs on: tla2tools.jar v1.7.4, pinned by its SHA-256.
 TLA2TOOLS_VERSION = "1.7.4"
 TLA2TOOLS_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+JAR_READ_LIMIT = 16 * 1024**2  # the pinned jar is 2.2 MB
 DEFAULT_JAR = Path.home() / f".local/share/tlaplus/tla2tools-{TLA2TOOLS_VERSION}.jar"
 HOMEBREW_JAVA = Path("/opt/homebrew/opt/openjdk/bin/java")
 
@@ -109,8 +112,13 @@ class OutOfSync(Exception):
 SETUP_ERRORS = (RuntimeError, OSError, ImportError)
 
 
-def fail(message):
+def to_stderr(message):
+    sys.stdout.flush()  # keep the message after the report lines when both streams share a pipe
     print(message, file=sys.stderr)
+
+
+def fail(message):
+    to_stderr(message)
     sys.exit(2)
 
 
@@ -218,7 +226,7 @@ def require_export_shape(path):
                     for name in ("_record", "_read_export_events", "check_recorded_calls")),
             "the separate export in bundle has a shape the model does not know")
     documents = [n.value for n in bundle.body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "document"]
-    require(len(documents) == 1 and isinstance(documents[0], ast.Dict)
+    require(len(documents) == 1 and assigned(bundle, "document") == 1 and isinstance(documents[0], ast.Dict)
             and all(isinstance(key, ast.Constant) for key in documents[0].keys),  # a ** entry has no key
             "bundle no longer builds one document dict from literal keys")
     fields = {key.value: ast.unparse(value) for key, value in zip(documents[0].keys, documents[0].values)}
@@ -300,9 +308,11 @@ def write_cfg(path, constants, invariant):
 def tlc(java, jar, work, cfg, invariant):
     """(broken, metrics): whether TLC found the invariant broken. Anything unclear is an error."""
     log = cfg.with_suffix(".out")
-    result = subprocess.run([java, "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC", "-workers", "1",
+    # -jar, not -cp: a class path splits at ":", and the jar's Main-class is tlc2.TLC.
+    # errors="replace": output that is not UTF-8 must still reach the log.
+    result = subprocess.run([java, "-XX:+UseParallelGC", "-jar", str(jar), "-workers", "1",
                              "-metadir", str(work / "meta" / cfg.stem), "-config", str(cfg), str(work / SPEC.name)],
-                            cwd=work, capture_output=True, text=True, encoding="utf-8")
+                            cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace")
     log.write_text(result.stdout + result.stderr, encoding="utf-8")
     broken = re.findall(r"Invariant (\w+) is violated", result.stdout)
     if "TypeOK" in broken:
@@ -310,31 +320,43 @@ def tlc(java, jar, work, cfg, invariant):
     found = re.search(r"([\d,]+) distinct states found", result.stdout)
     metrics = f"{found.group(1) if found else '?'} distinct states"
     if result.returncode == 12 and broken == [invariant]:
-        return True, f"{metrics}, trace of {len(re.findall(r'^State \d+:', result.stdout, re.M))} states"
+        states = len(re.findall(r"^State \d+:", result.stdout, re.M))
+        return True, f"{metrics}, trace of {states} states"
     depth = re.search(r"depth of the complete state graph search is (\d+)", result.stdout)
     if result.returncode == 0 and not broken and "Model checking completed. No error has been found." in result.stdout:
         return False, f"{metrics}, depth {depth.group(1) if depth else '?'}"
     raise RuntimeError(f"TLC exited {result.returncode} without a clear result; see {log}")
 
 
-def tools():
+def tools(private):
+    """(java, jar): a JDK's java, and the pinned tla2tools.jar copied into the folder `private`.
+    Java runs the bytes that were hashed, so the jar cannot change between the hash and the
+    launch, and from a folder with no CommunityModules.jar, which the jar's manifest would load."""
     java_home = os.environ.get("JAVA_HOME")
-    java = (str((Path(java_home) / "bin/java").resolve()) if java_home  # TLC runs in another folder
-            else str(HOMEBREW_JAVA) if HOMEBREW_JAVA.is_file() else shutil.which("java"))
+    java = (Path(java_home) / "bin/java" if java_home
+            else HOMEBREW_JAVA if HOMEBREW_JAVA.is_file() else shutil.which("java"))
     jar = Path(os.environ.get("TLA2TOOLS_JAR") or DEFAULT_JAR)
     if not java or not jar.is_file():
         fail(f"Set JAVA_HOME to a real JDK (not the macOS /usr/bin/java stub) and TLA2TOOLS_JAR to "
              f"tla2tools.jar v{TLA2TOOLS_VERSION} (default {DEFAULT_JAR}).")
+    java = str(Path(java).resolve())  # absolute: TLC runs in another folder
     try:
-        runs = subprocess.run([java, "-version"], capture_output=True).returncode == 0
-        digest = hashlib.sha256(jar.read_bytes()).hexdigest()
+        if subprocess.run([java, "-version"], capture_output=True).returncode != 0:
+            fail(f"{java} does not run; install a JDK and set JAVA_HOME.")
+        # O_NONBLOCK: a FIFO put in the jar's place must fail the regular-file test, not wait for a writer.
+        with os.fdopen(os.open(jar, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                fail(f"{jar} is not a regular file.")
+            contents = stream.read(JAR_READ_LIMIT)  # a longer file cannot match the pinned digest
+        digest = hashlib.sha256(contents).hexdigest()
+        if digest != TLA2TOOLS_SHA256:
+            fail(f"{jar} has sha256 {digest}; this check is pinned to tla2tools v{TLA2TOOLS_VERSION} "
+                 f"({TLA2TOOLS_SHA256}).")
+        verified = private / "tla2tools.jar"
+        verified.write_bytes(contents)
     except OSError as error:
-        fail(f"Cannot run Java or read the jar: {error}")
-    if not runs:
-        fail(f"{java} does not run; install a JDK and set JAVA_HOME.")
-    if digest != TLA2TOOLS_SHA256:
-        fail(f"{jar} has sha256 {digest}; this check is pinned to tla2tools v{TLA2TOOLS_VERSION} ({TLA2TOOLS_SHA256}).")
-    return java, jar.resolve()
+        fail(f"Cannot run Java, read the jar or copy it: {error}")
+    return java, verified
 
 
 def model_constants(facts, config):
@@ -512,6 +534,11 @@ def exchanges(document):
     return len({e["request_id"] for e in document["events"] if e["kind"] != "evaluation.completed"})
 
 
+def exported_from(document):
+    """(exchanges, runtime revision) of a document bundle returned."""
+    return exchanges(document), document["runtime_revision"]
+
+
 def count(number, word):
     return f"{number} {word}{'' if number == 1 else 's'}"
 
@@ -547,8 +574,8 @@ def repro():
                 return mock.patch.object(local_evidence, name, check_then_replace)
 
             mismatch = f"{case.name} The fixture in check.py no longer matches the code: bundle "
-            try:
-                untouched = local_evidence.bundle(target, body) if any(case.replace) else None
+            try:  # reading the documents stays in here: a document without these fields is a stale fixture too
+                untouched = exported_from(local_evidence.bundle(target, body)) if any(case.replace) else None
                 refused = None
                 with watch("_check_calls", 0), watch("check_recorded_calls", 1), mock.patch.object(
                         local_evidence, "_read_and_validate_once",
@@ -559,9 +586,10 @@ def repro():
                         if not validated:
                             raise
                         refused = error
+                exported = None if refused is not None else exported_from(document)
             except Exception as error:
                 raise RuntimeError(f"{mismatch}stopped with {type(error).__name__}: {error}.") from error
-        if untouched and (exchanges(untouched), untouched["runtime_revision"]) != (1, "1" * 40):
+        if untouched is not None and untouched != (1, "1" * 40):
             raise RuntimeError(f"{mismatch}did not export generation 1 from an untouched folder.")
         took = ["default" if name == "_check_calls" else "binary" if one_pass.called else "separate"
                 for name, *_ in validated]
@@ -571,11 +599,10 @@ def repro():
         print(f"  {number}. {case.name}")
         print(f"     Validation read: {count(requests, 'request')}, {count(checked, 'exchange')}, "
               f"runtime revision {revision[:7]}.")
-        if refused:
+        if refused is not None:
             print(f"     Export refused: {refused}")
             results.append(False)
             continue
-        exported = (exchanges(document), document["runtime_revision"])
         results.append(exported != (checked, revision))
         print(f"     Export holds:    {count(exported[0], 'exchange')}, runtime revision {exported[1][:7]}. "
               f"{'DIFFERS from' if results[-1] else 'Matches'} what validation read.")
@@ -741,7 +768,7 @@ def check_configs(facts, only, java, jar, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--only", choices=[c.name for c in CONFIGS], help="run one case")
+    mode.add_argument("--only", choices=[c.name for c in CONFIGS], help="run one configuration")
     mode.add_argument("--facts", action="store_true", help="show what the check reads from the client")
     mode.add_argument("--repro", action="store_true",
                       help="check what the real code exports when files change after validation, "
@@ -759,7 +786,7 @@ def main():
     try:
         facts = read_facts(REPO)
     except (OutOfSync, OSError, SyntaxError, UnicodeDecodeError) as error:  # a covered file that is not UTF-8
-        print(f"OUT OF SYNC: {error}. See 'Update the check when the code changes' in SKILL.md.")
+        to_stderr(f"OUT OF SYNC: {error}. See 'Update the check when the code changes' in SKILL.md.")
         return 2
     print("Code facts: " + show(facts))
     changed = drift(REPO)
@@ -776,34 +803,42 @@ def main():
         try:
             return 1 if any(repro()) else 0
         except SETUP_ERRORS as error:
-            print(f"ERROR: {error}")
+            to_stderr(f"ERROR: {error}")
             return 2
 
-    java, jar = tools()
-    try:
-        work = (args.out.resolve() if args.out
-                else Path(tempfile.mkdtemp(prefix="exported-evidence-matches-validated-run-")))
-        work.mkdir(parents=True, exist_ok=True)
-    except OSError as error:
-        fail(f"Cannot create the folder for TLC output: {error}")
-    status = None  # still None in `finally` after Ctrl-C or an error this script does not expect
-    try:
-        shutil.copy(SPEC, work / SPEC.name)
-        status = (prove(facts, java, jar, work, bool(args.out)) if args.prove
-                  else check_configs(facts, args.only, java, jar, work))
-    except (OutOfSync, SyntaxError) as error:  # a seed did not apply
-        print(f"OUT OF SYNC: {error}")
-        status = 2
-    except SETUP_ERRORS as error:
-        print(f"ERROR: {error}")
-        status = 2
-    finally:
-        if args.out or status:  # asked for, or a trace or an error to read
-            print(f"\nTLC output and configs: {work}")
-        else:
-            shutil.rmtree(work, ignore_errors=True)
-            print("\nRemoved temporary TLC output. Use --out DIR to keep it.")
-    return status
+    # The verified jar gets a folder of its own (mode 0o700), never --out, and goes when the run ends.
+    with tempfile.TemporaryDirectory(prefix="exported-evidence-matches-validated-run-jar-") as private:
+        java, jar = tools(Path(private))
+        try:
+            if args.out is None:
+                work = Path(tempfile.mkdtemp(prefix="exported-evidence-matches-validated-run-"))
+            else:
+                if args.out.is_symlink() and not args.out.exists():
+                    fail(f"--out {args.out} is a link to a folder that does not exist; name a real folder.")
+                # mkdir before resolve: mkdir refuses a dangling link, where resolve would name the link's
+                # target and mkdir would then create it.
+                args.out.mkdir(parents=True, exist_ok=True)
+                work = args.out.resolve(strict=True)
+        except OSError as error:
+            fail(f"Cannot create the folder for TLC output: {error}")
+        status = None  # still None in `finally` after Ctrl-C or an error this script does not expect
+        try:
+            shutil.copy(SPEC, work / SPEC.name)
+            status = (prove(facts, java, jar, work, bool(args.out)) if args.prove
+                      else check_configs(facts, args.only, java, jar, work))
+        except (OutOfSync, SyntaxError) as error:  # a seed did not apply
+            to_stderr(f"OUT OF SYNC: {error}")
+            status = 2
+        except SETUP_ERRORS as error:
+            to_stderr(f"ERROR: {error}")
+            status = 2
+        finally:
+            if args.out or status:  # asked for, or a trace or an error to read
+                print(f"\nTLC output and configs: {work}")
+            else:
+                shutil.rmtree(work, ignore_errors=True)
+                print("\nRemoved temporary TLC output. Use --out DIR to keep it.")
+        return status
 
 
 if __name__ == "__main__":
