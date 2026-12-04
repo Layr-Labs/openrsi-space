@@ -9,9 +9,7 @@ import shutil
 
 from openrsi_space.common import OpenRSIError, safe_relative
 
-from .paths import PROBLEM_SET, PROBLEM_DIRECTORIES
-
-ROOT = PROBLEM_SET
+from .paths import PROBLEM_DIRECTORIES
 
 
 def registered_assets():

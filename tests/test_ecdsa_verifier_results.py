@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from openrsi_space.challenge.assets import ROOT
+from openrsi_space.challenge.paths import PROBLEM_SET as ROOT
 
 
 def load(name, path):
