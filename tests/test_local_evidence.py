@@ -1,19 +1,14 @@
 """Private evidence export uses only a selected local run's recorded events."""
 import json
 from pathlib import Path
-import unittest
 from unittest.mock import patch
-import test_local_check
+from test_local_check import LocalCheckTests
 from openrsi_space.client.local_check import recorded_events
 from openrsi_space.client.local_evidence import bundle
 from openrsi_space.common import OpenRSIError, canonical
 
 
-class EvidenceExportTests(unittest.TestCase):
-    setUp = test_local_check.LocalCheckTests.setUp
-    save = test_local_check.LocalCheckTests.save
-    exchanges = test_local_check.LocalCheckTests.exchanges
-
+class EvidenceExportTests(LocalCheckTests):
     def rejection_trace(self):
         from copy import deepcopy
         self.record['data']['configuration']['repository'] = {'commit': '1'*40}
@@ -282,6 +277,58 @@ class EvidenceExportTests(unittest.TestCase):
                 with self.assertRaisesRegex(error, message):
                     bundle(self.path, self.body)
 
+    def test_readiness_failure_precedes_text_only_parse_errors(self):
+        self.record['data']['usage']['model_requests'] = 2
+        self.save()
+        log = self.path.parent / 'usage/events.jsonl'
+        original = log.read_bytes()
+        for extra in (b'\xef\xbb\xbf{"run_id":"other"}\n', b'{"run_id":"other"}\r\r\n'):
+            with self.subTest(extra=extra):
+                log.write_bytes(original + extra)
+                with self.assertRaisesRegex(ValueError, '^retained exchanges do not match'):
+                    bundle(self.path, self.body)
+
+    def test_usage_failure_precedes_missing_run_id(self):
+        del self.record['data']['run_id']
+        self.record['data']['usage']['model_requests'] = 0
+        self.save()
+        with self.assertRaisesRegex(ValueError, '^no model requests were accounted'):
+            bundle(self.path, self.body)
+
+    def test_non_object_payload_fails_exchange_validation(self):
+        self.save()
+        events = self.exchanges(self.event)
+        events[1]['data'] = None
+        log = self.path.parent / 'usage/events.jsonl'
+        log.write_text(''.join(json.dumps(event) + '\n' for event in events))
+        with self.assertRaisesRegex(OpenRSIError, 'Local evidence contains an unsupported event'):
+            bundle(self.path, self.body)
+
+    def test_bare_carriage_returns_do_not_split_readiness_records(self):
+        self.record['data']['configuration']['repository'] = {}
+        self.save()
+        log = self.path.parent / 'usage/events.jsonl'
+        log.write_bytes(log.read_bytes().replace(b'\n', b'\r'))
+        with self.assertRaisesRegex(json.JSONDecodeError, 'Extra data'):
+            bundle(self.path, self.body)
+
+    def test_export_encoding_does_not_override_binary_readiness(self):
+        self.record['data']['configuration']['repository'] = {}
+        self.save()
+        log = self.path.parent / 'usage/events.jsonl'
+        with log.open('ab') as stream:
+            stream.write(b'{"run_id":"other","text":"\xe9"}\n')
+        original_open = Path.open
+
+        def open_latin1(path, mode='r', *args, **kwargs):
+            if path == log and mode == 'r':
+                kwargs['encoding'] = 'latin-1'
+            return original_open(path, mode, *args, **kwargs)
+
+        with patch.object(Path, 'open', open_latin1):
+            with self.assertRaises(UnicodeDecodeError):
+                bundle(self.path, self.body)
+
     def test_export_resolves_record_link_before_selecting_log(self):
         self.record['data']['configuration']['repository'] = {}
         self.save()
@@ -296,3 +343,9 @@ class EvidenceExportTests(unittest.TestCase):
         events[1]['data']['response'] = 'Readiness log alongside the alias'
         (alias / 'usage/events.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
         self.assertEqual(bundle(wrapper, self.body), bundle(self.path, self.body))
+
+        del self.record['data']['configuration']['repository']
+        self.path.write_text(json.dumps(self.record))
+        (self.path.parent / 'usage/events.jsonl').write_text('')
+        with self.assertRaisesRegex(KeyError, 'repository'):
+            bundle(wrapper, self.body)

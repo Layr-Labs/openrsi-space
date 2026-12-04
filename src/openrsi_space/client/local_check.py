@@ -1,9 +1,6 @@
 """A local CLI readiness check, not trusted remote evidence or anti-cheat policy."""
 from openrsi_space.compatibility import LEGACY_STATE, PROBLEM_DIGEST_LABEL, PROBLEM_PREFIX
-from dataclasses import dataclass, field
-from functools import partial
 import json
-import locale
 from pathlib import Path
 import shlex
 
@@ -50,81 +47,50 @@ def _record(path, *, with_metadata=False):
     return (path, document, metadata) if with_metadata else (path, document)
 
 
-@dataclass
-class _EventLog:
-    limit: int
-    events: list = field(default_factory=list)
-    sizes: list = field(default_factory=list)
-    oversized_at: int | None = None
-    needs_text_read: bool = False
-
-
-def _read_recorded_events(log, /, path, run_id):
-    events = [] if log is None else log.events
-    if log is not None:
-        log.needs_text_read = locale.getpreferredencoding(False).lower() != 'utf-8'
-    size = 0
+def recorded_events(path, run_id):
+    events, size = [], 0
     # The export and server have the same finite envelope limits.
     maximum = 192 * 1024 * 1024
     with (path.parent / 'usage/events.jsonl').open('rb') as stream:
         while line := stream.readline(maximum + 1):
             if len(line) > maximum:
                 raise OpenRSIError('Local evidence exceeds 192 MiB; use a shorter readiness run.')
-            payload = line
-            if log is not None and not log.needs_text_read:
-                try:
-                    decoded = line.decode()
-                except UnicodeDecodeError:
-                    log.needs_text_read = True
-                else:
-                    cr = line.find(b'\r')
-                    crlf = line.endswith(b'\r\n')
-                    # The old export used strict text decoding and universal newlines.
-                    if (decoded.startswith('\ufeff') or '\0' in decoded[:4]
-                            or (cr >= 0 and cr != len(line) - (2 if crlf else 1))):
-                        log.needs_text_read = True
-                    else:
-                        payload = decoded
-                        if log.oversized_at is None and len(line) - crlf > log.limit:
-                            log.oversized_at = len(events)
-            event = json.loads(payload)
+            event = json.loads(line)
             if not isinstance(event, dict):
                 raise OpenRSIError('A retained local event is malformed.')
             if event.get('run_id') != run_id or event.get('kind') not in KINDS:
                 continue
             item = {key: event.get(key) for key in ('kind', 'request_id', 'sequence', 'data')}
-            item_size = len(canonical(item))
-            size += item_size
+            size += len(canonical(item))
             if size > maximum:
                 raise OpenRSIError('Local evidence exceeds 192 MiB; use a shorter readiness run.')
             events.append(item)
             if len(events) > 6000:
                 raise OpenRSIError('Local evidence exceeds 6000 events; use a shorter readiness run.')
-            if log is not None:
-                log.sizes.append(item_size)
     return events
 
 
-# Keep the public call depth for the JSON decoder's recursion limit.
-recorded_events = partial(_read_recorded_events, None)
-
-
-def _recorded_calls(log, /, path, data, models):
+def _check_usage(data):
     usage = data['usage']
     if type(usage.get('model_requests')) is not int or usage['model_requests'] < 1:
         raise ValueError('no model requests were accounted; inspect the local diagnostics')
     if usage.get('model_accounting_state') != 'settled':
         raise ValueError('model accounting is incomplete; unknown usage is not zero')
-    calls = validate_exchanges(_read_recorded_events(log, path, data['run_id']), models)
-    if len(calls) != usage['model_requests']:
+
+
+def _check_calls(data, events, models):
+    calls = validate_exchanges(events, models)
+    if len(calls) != data['usage']['model_requests']:
         raise ValueError('retained exchanges do not match the recorded model-request count')
     return calls
 
 
-check_recorded_calls = partial(_recorded_calls, None)
+def check_recorded_calls(path, data, models):
+    _check_usage(data)
+    return _check_calls(data, recorded_events(path, data['run_id']), models)
 
 
-def _validate_record(log, /, path, body):
+def _check_record_metadata(path, body):
     selected_path = str(path.expanduser().resolve())
     path, record, metadata = _record(path, with_metadata=True)
     data = record['data']
@@ -168,17 +134,19 @@ def _validate_record(log, /, path, body):
                          'budget or select a matching local run with a sufficient cap; '
                          'actual local spending may be lower')
     models = record_models(models)
-    _recorded_calls(log, path, data, models)
     # Preserve failure/cancellation even when an outer wrapper and trial differ.
     statuses = {data['status'], metadata.get('status') if metadata else None}
     run_status = next(status for status in ('failed', 'cancelled', 'completed') if status in statuses)
-    check = {'status': 'passed', 'run_id': data['run_id'], 'record_path': str(path),
+    check = {'status': 'passed', 'run_id': data.get('run_id'), 'record_path': str(path),
              'models': models, 'local_budget_cap_usd': cap,
              'local_run_path': selected_path, 'local_run_status': run_status}
-    return check if log is None else (check, record)
+    return path, record, check
 
 
-validate_record = partial(_validate_record, None)
+def validate_record(path, body):
+    record_path, record, check = _check_record_metadata(path, body)
+    check_recorded_calls(record_path, record['data'], check['models'])
+    return check
 
 
 def pending_request(state, body, base):

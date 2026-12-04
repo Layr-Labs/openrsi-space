@@ -11,9 +11,13 @@ from pathlib import Path
 from openrsi_space.common import OpenRSIError, canonical
 from openrsi_space.contracts.local_evidence import KINDS, validate_exchanges
 from openrsi_space.contracts.results import digest
-from .local_check import _EventLog, _record, _validate_record
+from .local_check import _check_calls, _check_record_metadata, _check_usage, _record, check_recorded_calls
 
 MAX_BYTES = 192 * 1024 * 1024
+READINESS_MAX_BYTES = 192 * 1024 * 1024
+EXPORT_LINE_ERROR = 'A local event exceeds 192 MiB. Use a shorter readiness test.'
+EXPORT_LIMIT_ERROR = ('Private local evidence exceeds the upload limit. Run a shorter local readiness test; '
+                      'logs are not silently truncated.')
 PAYLOAD_KEYS = {
     'model.request': {'model', 'provider', 'operation', 'request'},
     'model.response': {'model', 'provider', 'operation', 'status', 'content_type', 'response'},
@@ -30,54 +34,99 @@ def _project(event):
             'data': {k: v for k, v in event.get('data', {}).items() if k in keys}}
 
 
-def _check_line_limit():
-    raise OpenRSIError('A local event exceeds 192 MiB. Use a shorter readiness test.')
-
-
-def _text_events(path, run_id):
+def _read_export_events(path, run_id):
+    events, size = [], 0
     with (path.parent / 'usage/events.jsonl').open() as stream:
         for line in stream:
             if len(line.encode()) > MAX_BYTES:
-                _check_line_limit()
+                raise OpenRSIError(EXPORT_LINE_ERROR)
             event = json.loads(line)
-            if event.get('run_id') == run_id and event.get('kind') in KINDS:
-                item = _project(event)
-                yield item, len(canonical(item))
+            if event.get('run_id') != run_id or event.get('kind') not in KINDS:
+                continue
+            item = _project(event)
+            size += len(canonical(item))
+            if size > MAX_BYTES or len(events) >= 6000:
+                raise OpenRSIError(EXPORT_LIMIT_ERROR)
+            events.append(item)
+    return events, size
 
 
-def _validated_events(log):
-    # Exchange checks use only the allowed keys. Readiness already checked each full event.
-    for index, (event, size) in enumerate(zip(log.events, log.sizes)):
-        if index == log.oversized_at:
-            _check_line_limit()
-        item = _project(event)
-        if len(item['data']) != len(event['data']):
-            size = len(canonical(item))
-        yield item, size
-    if log.oversized_at == len(log.events):
-        _check_line_limit()
+def _read_and_validate_once(record_path, data, models):
+    run_id = data['run_id']
+    events, raw_size, export_size, export_error = [], 0, 0, None
+    try:
+        with (record_path.parent / 'usage/events.jsonl').open() as stream:
+            binary_readiness = stream.encoding.lower() != 'utf-8'
+            while not binary_readiness and (line := stream.readline(READINESS_MAX_BYTES + 1)):
+                line_bytes = len(line.encode())
+                newlines = stream.newlines
+                # Text mode splits on bare CR and removes one byte from CRLF.
+                binary_readiness = (newlines == '\r' or isinstance(newlines, tuple) and '\r' in newlines
+                                    or line_bytes == READINESS_MAX_BYTES)
+                if binary_readiness:
+                    break
+                if line_bytes > READINESS_MAX_BYTES:
+                    raise OpenRSIError('Local evidence exceeds 192 MiB; use a shorter readiness run.')
+                if export_error is None and line_bytes > MAX_BYTES:
+                    export_error = EXPORT_LINE_ERROR
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    raise OpenRSIError('A retained local event is malformed.')
+                if event.get('run_id') != run_id or event.get('kind') not in KINDS:
+                    continue
+                event_data = event.get('data')
+                raw_item = {'kind': event['kind'], 'request_id': event.get('request_id'),
+                            'sequence': event.get('sequence'), 'data': event_data}
+                if isinstance(event_data, dict):
+                    item = _project(event)
+                    item_size = len(canonical(item))
+                    raw_item_size = item_size if len(item['data']) == len(event_data) else len(canonical(raw_item))
+                else:
+                    item = raw_item
+                    item_size = raw_item_size = len(canonical(raw_item))
+                raw_size += raw_item_size
+                if raw_size > READINESS_MAX_BYTES:
+                    raise OpenRSIError('Local evidence exceeds 192 MiB; use a shorter readiness run.')
+                if len(events) >= 6000:
+                    raise OpenRSIError('Local evidence exceeds 6000 events; use a shorter readiness run.')
+                export_size += item_size
+                if export_error is None and export_size > MAX_BYTES:
+                    export_error = EXPORT_LIMIT_ERROR
+                events.append(item)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        # Binary readiness errors take precedence over text export errors.
+        check_recorded_calls(record_path, data, models)
+        if export_error is not None:
+            raise OpenRSIError(export_error)
+        raise
+    if binary_readiness:
+        check_recorded_calls(record_path, data, models)
+        events, export_size = _read_export_events(record_path, run_id)
+        validate_exchanges(events, models)
+        return events, export_size
+    _check_calls(data, events, models)
+    if export_error is not None:
+        raise OpenRSIError(export_error)
+    return events, export_size
 
 
 def bundle(path, body):
-    log = _EventLog(MAX_BYTES)
-    check, record = _validate_record(log, Path(path), body)
-    record_path = Path(check['record_path'])
+    record_path, record, check = _check_record_metadata(Path(path), body)
+    data = record['data']
+    _check_usage(data)
     export_path = record_path.expanduser().resolve()
-    if 'record_path' in record or export_path.parent != record_path.parent.resolve():
+    separate_export = 'record_path' in record or export_path.parent != record_path.parent.resolve()
+    if separate_export:
+        check_recorded_calls(record_path, data, check['models'])
         export_path, record = _record(record_path)
-        log.needs_text_read = True
-    source = (_text_events(export_path, check['run_id']) if log.needs_text_read else _validated_events(log))
-    events, size = [], 0
-    for item, item_size in source:
-        size += item_size
-        if size > MAX_BYTES or len(events) >= 6000:
-            raise OpenRSIError('Private local evidence exceeds the upload limit. Run a shorter local readiness test; logs are not silently truncated.')
-        events.append(item)
+        events, size = _read_export_events(export_path, check['run_id'])
+    else:
+        events, size = _read_and_validate_once(record_path, data, check['models'])
     document = {'protocol':EVIDENCE_PROTOCOL, 'source_digest':body['source']['digest'],
                 'problem_digest':digest(body['problem_set']), 'models':check['models'],
                 'run_id':check['run_id'], 'runtime_revision':record['data']['configuration']['repository'].get('commit') or 'unknown',
                 'status':check['local_run_status'], 'events':[], 'local_budget_cap_usd':check['local_budget_cap_usd']}
-    if log.needs_text_read:
+    if separate_export:
         validate_exchanges(events, check['models'])
     # The empty array already accounts for the brackets. Add its items and commas.
     if len(canonical(document)) + size + len(events) - 1 > MAX_BYTES:
