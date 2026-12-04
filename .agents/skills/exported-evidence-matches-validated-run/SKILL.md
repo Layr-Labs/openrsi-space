@@ -17,7 +17,7 @@ Run this check when you change the covered code, add another read of `record.jso
 
 ## Run the check
 
-Needs Python 3.12 and, except for `--facts` and `--repro`, a JDK and `tla2tools.jar` v1.7.4 (sha256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, the same pin as the pstack statechart skill; `check.py` refuses any other jar). Java comes from `JAVA_HOME`, then `/opt/homebrew/opt/openjdk`, then `PATH`; the jar from `TLA2TOOLS_JAR`, then `~/.local/share/tlaplus/tla2tools-1.7.4.jar`. From the repository root:
+Needs Python 3.12 and, except for `--facts` and `--repro`, a JDK and `tla2tools.jar` v1.7.4 (sha256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`; `check.py` refuses any other jar). Java comes from `JAVA_HOME`, then `/opt/homebrew/opt/openjdk`, then `PATH`; the jar from `TLA2TOOLS_JAR`, then `~/.local/share/tlaplus/tla2tools-1.7.4.jar`. From the repository root:
 
 ```sh
 python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py --facts   # code facts, paths and drift only, no Java
@@ -26,7 +26,7 @@ python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py      
 python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py --prove   # baseline, then four seeded breaks that the check and real Python must both catch
 ```
 
-Exit 0: the rule holds. Exit 1: the rule breaks (the report names the configuration and the TLC trace file), or `--repro` shows the real `bundle` exporting files that validation never read. Exit 2: setup error, `DRIFT`, code the script no longer recognizes (`OUT OF SYNC`), a `--repro` fixture that no longer drives the code (`ERROR`), or a model that cannot reach the states its rule is about (`VACUOUS`). TLC output goes to `--out DIR`, or to a temp folder that is kept, and named in the last line, only when the run leaves a trace or an error to read; `--repro` works in temp folders; nothing is written to the checkout. It is not part of `make check`.
+Exit 0: the rule holds. Exit 1: the rule breaks (the report names the configuration and the TLC trace file), or `--repro` shows the real `bundle` exporting files that validation never read. Exit 2: setup error, `DRIFT`, code the script no longer recognizes (`OUT OF SYNC`), a fixture that no longer drives the code or a TLC run with no clear result (`ERROR`), or a model that cannot reach the states its rule is about (`UNREACHABLE`). TLC output goes to `--out DIR`, or to a temp folder that is kept, and named in the last line, only when the run ends with exit 1 or 2; a run that removes its temp folder prints no trace file path. `--repro` works in temp folders; nothing is written to the checkout. It is not part of `make check`.
 
 ## The three paths through `bundle`
 
@@ -73,19 +73,19 @@ The three reread facts have one known shape each, the code as it is today. A fix
 
 ### What the export must match
 
-- `ExportMatchesCheckedFiles`: when evidence is uploaded, the count check passed, the exported events and runtime revision come from the same generation of `usage/events.jsonl` and `record.json` that validation read, and the exported exchange count equals the request count it accepted.
+- `ExportMatchesCheckedFiles`: when evidence is uploaded, the exported events and runtime revision come from the same generation of `usage/events.jsonl` and `record.json` that validation read, and the exported exchange count equals the request count it accepted.
 
 ### Which conditions the check covers
 
 - `concurrent-update`: the code facts as read; another process may replace `record.json` or `usage/events.jsonl` while `bundle` runs. With the pinned files the rule breaks (the first finding below).
 - `linked-record`: nothing writes the run folder, but on the separate export `record.json` is a link to, or names, a record in another folder. With the pinned files the rule breaks (the second finding below).
 - `default-path`: writers allowed, and only the default path. With the pinned files the rule holds: the default path reads each file once.
-- `scoped`: the same code, assuming nothing writes the run folder while `bundle` runs and the files sit in one folder. This is an assumption, not a fix. A pass says readiness and export agree on a still folder, including one an interrupted writer left mixed.
+- `unchanged-folder`: the same code, assuming nothing writes the run folder while `bundle` runs and the files sit in one folder. This is an assumption, not a fix. A pass says readiness and export agree on a still folder, including one an interrupted writer left mixed.
 - `fix`: the proposed fix below, with writers and links allowed.
 
-Every configuration whose rule holds (today `default-path`, `scoped` and `fix`) also confirms, with reach guards, that the model still reaches an upload on each of its paths and a readiness rejection of a folder whose transcript does not match its request count; one that allows writers also reaches an upload after a writer replaced a file that validation had read. If it cannot, the run stops with `VACUOUS`. A broken rule is reported with its trace and needs no reach guard.
+Every configuration whose rule holds (today `default-path`, `unchanged-folder` and `fix`) also runs reachability checks: the model must still reach an upload on each of its paths and a refusal of a folder whose transcript does not match its request count; one that allows writers must also reach an upload after another process replaced a file that validation had read. The report lists each case reached. If the model cannot reach one, the run stops with `UNREACHABLE` and names the case. A broken rule is reported with its trace and needs no reachability check.
 
-A recognizer only reads the shapes it knows. When `DRIFT` stops a run, reading the change against the model is the real check; `--allow-drift` says you did.
+`read_facts` only reads the shapes it knows. When `DRIFT` stops a run, reading the change against the model is the real check; `--allow-drift` says you did.
 
 ## Two fallback paths can still export files validation never read
 
@@ -130,7 +130,7 @@ In the `fix` configuration every path exports the record and the events that val
 
 ## Read the result
 
-Read each TLC trace with the pstack `/statechart` skill: it gives the shortest path to each broken rule in plain words, and draws the whole chart when the rule holds. Its first run may install Java and TLC by itself; where that install is not allowed, point it at the installed JDK and jar, or read the `.out` file directly (each state is numbered and names the action that led to it). Then decide:
+Read the `.out` trace file the report names for each broken rule. It lists the shortest path to the break: each state is numbered, names the model action that led to it, and gives every variable's value after that step. Each action in `ExportedEvidenceMatchesValidatedRun.tla` cites the code it stands for. Then decide:
 
 - **Real bug**: every step on the path is something the code can do, and each step cites the code that does it. Report it with the path in the code's words, and replay it with `--repro`. Do not weaken the rule or the model to make it pass.
 - **Modeling error**: a step on the path is something the code cannot do (for example, a read the code does not make, or a write the model lets land inside one read). Fix the model's action and its code citation, then run again.
@@ -148,12 +148,12 @@ The pins are SHA-256 digests of file contents, not a commit, so they still match
 
 Each seed deletes one readiness step from a scratch copy of the covered files, which is still runnable Python. Then two things must happen.
 
-- `check.py` must notice. Either it reads changed facts from the copy and TLC breaks the `scoped` run on them, or it refuses the copy as `OUT OF SYNC`. Reading the same facts as the real code is a miss.
+- `check.py` must notice. Either it reads changed facts from the copy and TLC breaks the `unchanged-folder` run on them, or it refuses the copy as `OUT OF SYNC`. Reading the same facts as the real code is a miss.
 - Real Python must agree, on a still folder with `record.json` generation 1 and `usage/events.jsonl` generation 2: the real `bundle` refuses it, and the copy's `bundle` exports 2 exchanges for 1 recorded request.
 
 | Seed | Step deleted from the copy | How `check.py` notices | Replayed on |
 | --- | --- | --- | --- |
-| 1 | The count check in `_check_calls` (`if len(calls) != data['usage']['model_requests']`) | `CheckComparesCount` reads FALSE and TLC breaks `scoped` | default path |
+| 1 | The count check in `_check_calls` (`if len(calls) != data['usage']['model_requests']`) | `CheckComparesCount` reads FALSE and TLC breaks `unchanged-folder` | default path |
 | 2 | `_check_calls(data, events, models)` on the default path | `OUT OF SYNC` | default path |
 | 3 | `check_recorded_calls(record_path, data, models)` in the binary fallback | `OUT OF SYNC` | binary fallback |
 | 4 | `check_recorded_calls(record_path, data, check['models'])` in the separate export | `OUT OF SYNC` | separate export through a link |
@@ -162,7 +162,7 @@ If a seeded step is no longer in the code, `--prove` stops with `OUT OF SYNC`: c
 
 ### When the fix lands
 
-The reread facts stop matching their known shape and `check.py` says `OUT OF SYNC`. Teach `read_facts` the fixed shape and let it read those facts as FALSE. Then `concurrent-update` and `linked-record` hold with their reach guards, `--repro` stops reproducing, and `--prove` reports that the baseline changed: set `CONCURRENT` and `LINKED` to hold and each `Case` to match in `check.py`, and move the findings here to history. Seed 1 breaks `scoped` before and after the fix.
+The reread facts stop matching their known shape and `check.py` says `OUT OF SYNC`. Teach `read_facts` the fixed shape and let it read those facts as FALSE. Then `concurrent-update` and `linked-record` hold with their reachability checks, `--repro` stops reproducing, and `--prove` reports that the baseline changed: set `CONCURRENT` and `LINKED` to hold and each `Case` to match in `check.py`, and move the findings here to history. Seed 1 breaks `unchanged-folder` before and after the fix.
 
 ## Code and cases covered
 
@@ -177,4 +177,4 @@ Assumptions: a read sees a file before or after a write, never a mix (writers re
 
 Left out: who rewrites a run folder after the run ended and how often (the model says what happens if anything does); generations with equal request counts but different bytes (readiness accepts such a mix, and the model treats whatever it read as the validated generation); the text of the events (on a non-UTF-8 locale the binary fallback validates the bytes as UTF-8 and exports them decoded with the locale's encoding, so non-ASCII text can differ with no writer at all; seen by hand with Latin-1, not checked here); the earlier readiness check in `check_submission` and `attach`'s reuse of evidence already uploaded (`pending_request`, `local_check['local_evidence']`), which upload nothing new; the 192 MiB and 6000-event limits, which only refuse; server-side screening of the uploaded evidence. A pass covers this model at these bounds, not the whole client.
 
-Tool: TLC v1.7.4, one worker, run on OpenJDK 27 with the pinned files. `concurrent-update` breaks after 100 distinct states with a 7-state trace and `linked-record` after 62 with a 6-state trace; `default-path` explores 33 distinct states (depth 8), `scoped` 54 (depth 6) and `fix` 99 (depth 8); the seeded `scoped` run breaks after 62 distinct states with a 6-state trace. The whole run and `--prove` each take about 11 seconds on a 10-core Mac. The findings were read from the TLC traces and replayed on the real code with `--repro`.
+Tool: TLC v1.7.4, one worker, run on OpenJDK 27 with the pinned files. `concurrent-update` breaks after 100 distinct states with a 7-state trace and `linked-record` after 62 with a 6-state trace; `default-path` explores 33 distinct states (depth 8), `unchanged-folder` 54 (depth 6) and `fix` 99 (depth 8); the seeded `unchanged-folder` run breaks after 62 distinct states with a 6-state trace. The whole run and `--prove` each take about 11 seconds on a 10-core Mac. The findings were read from the TLC traces and replayed on the real code with `--repro`.

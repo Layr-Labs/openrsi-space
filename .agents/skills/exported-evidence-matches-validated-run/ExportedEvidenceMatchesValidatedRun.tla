@@ -50,30 +50,28 @@ VARIABLES
     path,              \* the path this bundle call takes
     record,            \* generation record.json holds on disk
     transcript,        \* generation usage/events.jsonl holds on disk
-    pc,                \* where bundle is
+    step,              \* where bundle is
     checkedRecord,     \* generation validation read from record.json, 0 before it reads
     checkedTranscript, \* generation validation read from usage/events.jsonl, 0 before it reads
-    passed,            \* the request count check passed
     exportRecord,      \* generation whose record.json gave the document its runtime_revision, 0 before
     exportTranscript   \* generation whose events bundle put in the document, 0 before
 
-vars == <<path, record, transcript, pc, checkedRecord, checkedTranscript, passed, exportRecord, exportTranscript>>
+vars == <<path, record, transcript, step, checkedRecord, checkedTranscript, exportRecord, exportTranscript>>
 
 Steps == {"start", "recordChecked", "validated", "recordTaken", "transcriptTaken", "uploaded", "rejected"}
 
 TypeOK ==
     /\ path \in Paths
-    /\ record \in Gens /\ transcript \in Gens /\ pc \in Steps
+    /\ record \in Gens /\ transcript \in Gens /\ step \in Steps
     /\ checkedRecord \in 0..Generations /\ checkedTranscript \in 0..Generations
-    /\ passed \in BOOLEAN
     /\ exportRecord \in 0..Generations /\ exportTranscript \in 0..Generations
 
 \* Any folder, including one an interrupted writer left mixed, on any path.
 Init ==
     /\ path \in Paths
     /\ record \in Gens /\ transcript \in Gens
-    /\ pc = "start"
-    /\ checkedRecord = 0 /\ checkedTranscript = 0 /\ passed = FALSE
+    /\ step = "start"
+    /\ checkedRecord = 0 /\ checkedTranscript = 0
     /\ exportRecord = 0 /\ exportTranscript = 0
 
 (***************************************************************************)
@@ -86,10 +84,10 @@ Init ==
 \* _check_usage (:73-78) look only at what it read, and every generation
 \* passes them.
 CheckReadRecord ==
-    /\ pc = "start"
+    /\ step = "start"
     /\ checkedRecord' = record
-    /\ pc' = "recordChecked"
-    /\ UNCHANGED <<path, record, transcript, checkedTranscript, passed, exportRecord, exportTranscript>>
+    /\ step' = "recordChecked"
+    /\ UNCHANGED <<path, record, transcript, checkedTranscript, exportRecord, exportTranscript>>
 
 \* Validation reads usage/events.jsonl beside the record it read and keeps
 \* this run's events. The default path reads it as text, once
@@ -101,11 +99,11 @@ CheckReadRecord ==
 \* (client/local_check.py:83-84) raises ValueError when the exchanges differ
 \* from usage.model_requests. bundle stops with it: nothing is uploaded.
 CheckReadTranscript ==
-    /\ pc = "recordChecked"
+    /\ step = "recordChecked"
     /\ checkedTranscript' = transcript
     /\ IF CheckComparesCount /\ Exchanges(transcript) # Requests(checkedRecord)
-          THEN /\ pc' = "rejected" /\ UNCHANGED passed
-          ELSE /\ pc' = "validated" /\ passed' = TRUE
+          THEN step' = "rejected"
+          ELSE step' = "validated"
     /\ UNCHANGED <<path, record, transcript, checkedRecord, exportRecord, exportTranscript>>
 
 (***************************************************************************)
@@ -124,10 +122,10 @@ RecordSource ==
     ELSE {checkedRecord}
 
 BundleTakeRecord ==
-    /\ pc = "validated"
+    /\ step = "validated"
     /\ exportRecord' \in RecordSource
-    /\ pc' = "recordTaken"
-    /\ UNCHANGED <<path, record, transcript, checkedRecord, checkedTranscript, passed, exportTranscript>>
+    /\ step' = "recordTaken"
+    /\ UNCHANGED <<path, record, transcript, checkedRecord, checkedTranscript, exportTranscript>>
 
 \* The default path exports the events validation read (:95, :110). The
 \* binary fallback and the separate export call _read_export_events (:104,
@@ -142,10 +140,10 @@ TranscriptSource ==
     ELSE {checkedTranscript}
 
 BundleTakeTranscript ==
-    /\ pc = "recordTaken"
+    /\ step = "recordTaken"
     /\ exportTranscript' \in TranscriptSource
-    /\ pc' = "transcriptTaken"
-    /\ UNCHANGED <<path, record, transcript, checkedRecord, checkedTranscript, passed, exportRecord>>
+    /\ step' = "transcriptTaken"
+    /\ UNCHANGED <<path, record, transcript, checkedRecord, checkedTranscript, exportRecord>>
 
 \* After a reread, validate_exchanges (:105, :129-130) and the size limit
 \* (:132-133) check only the shape of the events: 1-1000 complete exchanges
@@ -153,10 +151,10 @@ BundleTakeTranscript ==
 \* count with usage.model_requests again. attach uploads the returned
 \* document under its SHA-256 (:155-170).
 Upload ==
-    /\ pc = "transcriptTaken"
+    /\ step = "transcriptTaken"
     /\ Exchanges(exportTranscript) \in 1..1000
-    /\ pc' = "uploaded"
-    /\ UNCHANGED <<path, record, transcript, checkedRecord, checkedTranscript, passed, exportRecord, exportTranscript>>
+    /\ step' = "uploaded"
+    /\ UNCHANGED <<path, record, transcript, checkedRecord, checkedTranscript, exportRecord, exportTranscript>>
 
 (***************************************************************************)
 (* Another process writing the run folder while bundle runs                *)
@@ -168,14 +166,14 @@ Upload ==
 \* mix: writers replace a file whole (write_json writes a temp file and
 \* renames it, common.py:59-63), and a torn line makes json.loads raise.
 ReplaceRecord ==
-    /\ WriterMayReplace /\ pc \notin {"uploaded", "rejected"} /\ record < Generations
+    /\ WriterMayReplace /\ step \notin {"uploaded", "rejected"} /\ record < Generations
     /\ record' = record + 1
-    /\ UNCHANGED <<path, transcript, pc, checkedRecord, checkedTranscript, passed, exportRecord, exportTranscript>>
+    /\ UNCHANGED <<path, transcript, step, checkedRecord, checkedTranscript, exportRecord, exportTranscript>>
 
 ReplaceTranscript ==
-    /\ WriterMayReplace /\ pc \notin {"uploaded", "rejected"} /\ transcript < Generations
+    /\ WriterMayReplace /\ step \notin {"uploaded", "rejected"} /\ transcript < Generations
     /\ transcript' = transcript + 1
-    /\ UNCHANGED <<path, record, pc, checkedRecord, checkedTranscript, passed, exportRecord, exportTranscript>>
+    /\ UNCHANGED <<path, record, step, checkedRecord, checkedTranscript, exportRecord, exportTranscript>>
 
 Next ==
     \/ CheckReadRecord \/ CheckReadTranscript
@@ -192,21 +190,21 @@ Spec == Init /\ [][Next]_vars
 \* passed readiness validation, so its exchange count is the request count
 \* validation accepted and its runtime revision comes from that record.
 ExportMatchesCheckedFiles ==
-    pc = "uploaded" =>
-        /\ passed
+    step = "uploaded" =>
         /\ exportRecord = checkedRecord
         /\ exportTranscript = checkedTranscript
         /\ Exchanges(exportTranscript) = Requests(checkedRecord)
 
-\* Reachability guards. Each one must FAIL, or the model cannot reach the
-\* states the rule is about and a pass would mean nothing.
+\* Reachability checks. Each one says a case never happens, so TLC must
+\* find each one broken. One that holds means the model cannot reach the
+\* states the rule is about, and a pass would mean nothing (UNREACHABLE).
 \* Evidence is uploaded on each path.
-ReachNoDefaultUpload  == ~(pc = "uploaded" /\ path = "default")
-ReachNoBinaryUpload   == ~(pc = "uploaded" /\ path = "binary")
-ReachNoSeparateUpload == ~(pc = "uploaded" /\ path = "separate")
+ReachNoDefaultUpload  == ~(step = "uploaded" /\ path = "default")
+ReachNoBinaryUpload   == ~(step = "uploaded" /\ path = "binary")
+ReachNoSeparateUpload == ~(step = "uploaded" /\ path = "separate")
 \* Readiness rejects a folder whose transcript does not match its request count.
-ReachNoMismatchRejected == pc # "rejected"
+ReachNoMismatchRejected == step # "rejected"
 \* Evidence is uploaded after a writer replaced a run file that validation had read.
 ReachNoUploadAfterReplace ==
-    ~(pc = "uploaded" /\ <<record, transcript>> # <<checkedRecord, checkedTranscript>>)
+    ~(step = "uploaded" /\ <<record, transcript>> # <<checkedRecord, checkedTranscript>>)
 =============================================================================
