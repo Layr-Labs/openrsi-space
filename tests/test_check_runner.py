@@ -63,6 +63,7 @@ class CheckRunnerTests(unittest.TestCase):
                 self.assertEqual(self.normalized(actual.stderr), self.normalized(serial.stderr))
 
     def test_counts_and_diagnostic_order_match_unittest(self):
+        self.env.pop("PYTHONUNBUFFERED", None)
         for name in ("a", "b"):
             self.write_test(name, f"""
                 import sys
@@ -74,6 +75,7 @@ class CheckRunnerTests(unittest.TestCase):
                 class Cases(unittest.TestCase):
                     def test_fail(self):
                         time.sleep({0.1 if name == 'a' else 0})
+                        print("Testing " + {name!r})
                         self.fail({name!r})
 
                     def test_error(self):
@@ -109,6 +111,19 @@ class CheckRunnerTests(unittest.TestCase):
         self.assert_parity()
 
     def test_empty_discovery_matches_unittest_exit_code(self):
+        self.assert_parity()
+
+    def test_module_fixture_error_matches_unittest_exit_code(self):
+        self.write_test("fixture", """
+            import unittest
+
+            def setUpModule():
+                raise RuntimeError("fixture")
+
+            class Cases(unittest.TestCase):
+                def test_never_runs(self):
+                    pass
+        """)
         self.assert_parity()
 
     def test_serial_fallback_keeps_custom_suites_and_shared_fixtures(self):

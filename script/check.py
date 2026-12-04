@@ -220,6 +220,7 @@ async def parallel_checks(targets, jobs, directory):
                 print(f"Check worker for {module} could not run: {error}", file=sys.stderr)
                 continue
             for stream, data in ((sys.stdout, stdout), (sys.stderr, stderr)):
+                stream.flush()
                 stream.buffer.write(data)
                 stream.buffer.flush()
             try:
@@ -279,6 +280,8 @@ async def supervise_workers(check, *args):
 
 
 def test_exit_code(tests_run, skipped, successful):
+    if sys.version_info >= (3, 13) and not successful:
+        return 1
     if not tests_run and not skipped:
         return getattr(import_module("unittest.main"), "_NO_TESTS_EXITCODE", int(not successful))
     return int(not successful)
