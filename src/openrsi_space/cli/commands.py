@@ -322,16 +322,39 @@ def dispatch(args):
             return 1 if result['availability'] in {'unavailable', 'selection_required'} else 0
         elif args.command == "problem":
             from openrsi_space.challenge.catalog import clone_problem, develop, get_problem, initial_problems
-            if args.operation == "current":
+            if args.operation == "sync":
+                from openrsi_space.challenge.repository import sync
+                print(json.dumps(sync(state, ref=args.ref, include_beta=args.include_beta), indent=2))
+            elif args.operation == "pull":
+                from openrsi_space.challenge.repository import pull
+                print(json.dumps(pull(state, args.id, args.output.resolve()), indent=2))
+            elif args.operation == "current":
                 from openrsi_space.client.catalog import PublicCatalog
                 current = PublicCatalog().current_problem()
                 print(json.dumps(current, indent=2))
                 if not current["installed"]:
                     raise OpenRSIError("Update the OpenRSI checkout/package to match the active evaluator release before preparing or submitting a new run.")
             elif args.operation == "list":
-                print(json.dumps(initial_problems(), indent=2))
+                if args.server:
+                    from openrsi_space.client.catalog import PublicCatalog
+                    print(json.dumps(PublicCatalog().get("/public/problems"), indent=2))
+                elif (state / "problem-repository/current.json").is_file():
+                    from openrsi_space.challenge.repository import installed
+                    print(json.dumps(installed(state)["problems"], indent=2))
+                else:
+                    print("Run `openrsi-space problem sync` to discover stable repository problems (add --include-beta for beta); "
+                          "showing the installed legacy contract.", file=sys.stderr)
+                    print(json.dumps(initial_problems(), indent=2))
             elif args.operation == "show":
-                print(json.dumps(get_problem(args.id, release=args.problem_release), indent=2))
+                if args.problem_release is None and (state / "problem-repository/current.json").is_file():
+                    from openrsi_space.challenge.repository import installed
+                    catalog = installed(state)
+                    matches = [p for p in catalog["problems"] if p["id"] == args.id]
+                    if not matches:
+                        raise OpenRSIError("Unknown source problem; run problem sync and problem list.")
+                    print(json.dumps(matches[0], indent=2))
+                else:
+                    print(json.dumps(get_problem(args.id, release=args.problem_release), indent=2))
             elif args.operation == "clone":
                 print(json.dumps(clone_problem(args.id, Path(args.output).resolve()), indent=2))
             else:

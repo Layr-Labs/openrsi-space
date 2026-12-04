@@ -50,7 +50,7 @@ and [remote API](maintainers/remote-api.md).
 
 ## ECDSA assignment and upstream provenance
 
-The [packaged statement](../src/openrsi_space/problem-set/ecdsa-fail/description.md)
+The [pinned canonical statement](https://github.com/Layr-Labs/openrsi-problems/blob/163c1e78382d4910b97a486b6164321e76722fc1/problems/ecdsa.fail/content/problem/description.md)
 and server-assigned task are authoritative. New research starts from a blank
 point-addition scaffold and neutral SDK, with the library supplied at runtime.
 There is no valid starter score. The verifier checks 9,024 shots, clean ancillas,
