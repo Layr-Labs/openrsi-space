@@ -21,8 +21,8 @@ approve remote execution. Pull creates an editable copy and reports the matching
 authoring tools checkout. Existing output directories are never overwritten.
 
 `list` and `show` use the synced local inventory. Before the first sync, `list`
-shows the installed legacy ECDSA contract with a sync instruction. `list --server`
+shows the installed ECDSA contract with a sync instruction. `list --server`
 queries `/public/problems`: `problems` contains executable contracts and optional
 `sources` records repository discovery/preparation status. Only a listed executable
-contract can be submitted remotely. The legacy ECDSA `clone`, `setup`, `check` and
+contract can be submitted remotely. The ECDSA `clone`, `setup`, `check` and
 `current` commands retain their existing meanings.

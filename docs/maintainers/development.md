@@ -29,7 +29,7 @@ uv run python -m unittest discover -s tests -p test_module_boundaries.py -v
 | `src/openrsi_space/cli/` | Arguments and command dispatch |
 | `src/openrsi_space/harnesses/` | Starter generation, Docker build and smoke checks |
 | `src/openrsi_space/challenge/` | Release loading, asset preparation and task assembly |
-| `src/openrsi_space/problem-set/` | Pinned descriptions, resource catalogs, scaffolds and verifier bundles |
+| `src/openrsi_space/problem-set/` | Generated content from `openrsi-problems`, pinned by `problem-sources.json` |
 | `src/openrsi_space/integrations/` | Dungeness local execution and Yukon receipt submission |
 | `src/openrsi_space/runtime/` | Container entrypoints copied into prepared runs |
 | `tests/` | Public contracts, synthetic fixtures and regression tests |
@@ -44,6 +44,15 @@ Contracts must not import the HTTP client, CLI, execution machinery or integrati
 The CLI coordinates those layers; integrations may use client and contracts.
 Challenge preparation may use Dungeness capability checks while challenge content
 remains at stable package paths. See [architecture](../architecture.md).
+
+Problem statements, resources, scaffolds and evaluators are maintained in
+`Layr-Labs/openrsi-problems`. Package builds verify and include the revision in
+`problem-sources.json`; the generated directory is not tracked here. A fresh
+source build needs Git and repository access. Installed wheels and complete
+source distributions need no problem download. To update a pin, preserve any
+local edits, remove its generated directory, update the commit and checksum,
+then run `make check`. Changing the statement or execution contract can change
+submission identity and requires matching verifier support.
 
 ## Integration checks
 

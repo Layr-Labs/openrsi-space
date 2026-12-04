@@ -16,6 +16,7 @@ def run(*args, cwd=ROOT, env=None, stdout=None):
 
 
 def main():
+    run(sys.executable, "build_backend.py")
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join(
         str(ROOT / path) for path in ("src", "tests"))}
     run(sys.executable, "-m", "unittest", "discover", "-s", "tests", env=environment)
@@ -23,7 +24,7 @@ def main():
         work = Path(temporary)
         source = work / "source"
         source.mkdir()
-        for name in ("pyproject.toml", "README.md"):
+        for name in ("pyproject.toml", "README.md", "build_backend.py", "problem-sources.json", "MANIFEST.in"):
             shutil.copy2(ROOT / name, source / name)
         shutil.copytree(ROOT / "src", source / "src", ignore=shutil.ignore_patterns(
             "__pycache__", "*.pyc", "*.pyo", "*.egg-info"))
@@ -32,7 +33,9 @@ def main():
                   for path in package.rglob("*") if path.is_file()}
         manifest = work / "package-hashes.json"
         manifest.write_text(json.dumps(hashes))
-        run("uv", "build", "--wheel", "--out-dir", str(work / "dist"), cwd=source)
+        # Build the wheel through a source distribution too, so both retain the
+        # verified content and backend after removal from the client Git tree.
+        run("uv", "build", "--out-dir", str(work / "dist"), cwd=source)
         wheels = list((work / "dist").glob("*.whl"))
         if len(wheels) != 1:
             raise RuntimeError("Expected exactly one built wheel")

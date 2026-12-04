@@ -1,11 +1,17 @@
 # Problem set
 
-Each challenge owns one directory containing its description, release manifests,
-knowledge-base catalogs, scaffolds, verifiers and runtime asset mapping.
-Shared loading and preparation code lives in [`../challenge/`](../challenge).
+Problem content is maintained in
+[openrsi-problems](https://github.com/Layr-Labs/openrsi-problems), not this directory.
+[`problem-sources.json`](../../../problem-sources.json) pins the repository commit,
+source directory and checksum. Package builds download and verify those sources;
+wheels and source distributions include them for offline use.
 
-[`ecdsa-fail/`](ecdsa-fail) contains the ECDSA challenge. Its active release is
-`v1`, with all eight licensed papers bundled. The prelaunch 50-paper selector and
-experimental `v0` release have been removed. Retained results keep their
-original identities. Moving packaged files does not change the manifest contents
-or the runtime paths assigned by the asset mapping.
+`ecdsa-fail/` is generated, ignored by Git and must not be edited here.
+The selected canonical revision matches all 40 files of the existing ECDSA `v1`
+contract byte-for-byte, including its statement, evaluators, scaffold and eight
+licensed papers. Runtime paths and submission identities remain unchanged.
+Discovery through `problem sync` does not override this build pin.
+
+Run `python build_backend.py` to prepare content when working directly from
+source without installing the package. Shared loading and preparation code lives
+in [`../challenge/`](../challenge).

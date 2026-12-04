@@ -1,0 +1,11 @@
+{
+  "repository": "https://github.com/Layr-Labs/openrsi-problems.git",
+  "commit": "163c1e78382d4910b97a486b6164321e76722fc1",
+  "problems": [
+    {
+      "source": "problems/ecdsa.fail/content/problem",
+      "destination": "ecdsa-fail",
+      "sha256": "e642c0470d1dec195828437a74a129f1ef858d45b8bafbe14608fdc17d68b152"
+    }
+  ]
+}
