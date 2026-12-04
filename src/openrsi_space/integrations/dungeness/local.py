@@ -14,18 +14,11 @@ import uuid
 from openrsi_space.common import OpenRSIError, canonical, extract_bundle, now, read_json, snapshot_directory, write_json
 from openrsi_space.harnesses import executable
 from openrsi_space.integrations.dungeness.agent import install_agent, model_profile
-from openrsi_space.challenge.catalog import get_problem, problem_statement, initial_problems
+from openrsi_space.challenge.catalog import get_problem, git, problem_statement, initial_problems
 from openrsi_space.contracts.results import digest
 from openrsi_space.challenge.preparation import install_task, require_problem_service_runtime, write_yaml
 from openrsi_space.contracts.accounting import evaluation_models, pricing_schedule
 from openrsi_space.credentials import provider_environment
-
-
-def git(root, *args):
-    result = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True)
-    if result.returncode:
-        raise OpenRSIError(result.stderr.strip() or 'Git command failed.')
-    return result.stdout.strip()
 
 
 def validate_credential_locations(args):

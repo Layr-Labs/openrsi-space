@@ -46,6 +46,51 @@ class TierTests(unittest.TestCase):
     def project(self, record=None, budget=500):
         return project_observation(record if record is not None else observation(), MODEL, budget, LIMITS)
 
+    def test_official_receipt_preserves_budget_accounting(self):
+        from contextlib import redirect_stdout
+        import io
+        from unittest.mock import patch
+
+        from openrsi_space.challenge.catalog import initial_problems
+        from openrsi_space.common import read_json
+        from openrsi_space.contracts.accounting import pricing_schedule
+        from openrsi_space.contracts.results import judge_input, judgment, verification_reference
+        from openrsi_space.integrations.yukon import receipts
+
+        problems = initial_problems()
+        request = {"problem_set": problems, "source": {"digest": "a" * 64},
+                   "evaluation": {"model": MODEL, "max_model_credits": 500, "limits": LIMITS},
+                   "judge": judge_input(None), "pricing": pricing_schedule()}
+        record = dict(observation(), problem_id=problems[0]["id"],
+                      problem_commit=problems[0]["repository"]["commit"])
+        result = {"evaluation_id": "00000000-0000-4000-8000-000000000001", "status": "completed",
+                  "valid": True, "reason": "Synthetic verified result.", "trace_available": True,
+                  "build": {"id": "fixture-build", "image_digest": "sha256:" + "b" * 64},
+                  "observations": [record]}
+        reference = verification_reference(result, request)
+
+        def retrieve(_base, _token, body):
+            return json.dumps({**body, "artifact": {"kind": "harness-source", "sha256": "a" * 64},
+                               "judgment": judgment(result, request)})
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_json(root / receipts.RECEIPT_PATH, reference)
+            with (patch("openrsi_space.integrations.yukon.authentication.authentication",
+                        return_value=("fixture-token", None)),
+                  patch.object(receipts, "endpoint", return_value="https://example.invalid"),
+                  patch.object(receipts, "retrieve_with_binding_wait", side_effect=retrieve),
+                  patch.dict("os.environ", {"YUKON_EVALUATION": ""}),
+                  redirect_stdout(io.StringIO())):
+                score = receipts.check_receipt(root)
+            self.assertTrue(score["valid"])
+            self.assertEqual(score["scores"], [600, 201])
+            self.assertEqual(score["metrics"]["pricingDigest"], pricing_digest())
+            tiers_out = score["metrics"]["observations"][0]["tiers"]
+            self.assertEqual([t["budget_tier"] for t in tiers_out], [10, 20, 50, 100])
+            self.assertEqual([t["best"]["performance"] if t["best"] else None for t in tiers_out], [None, 900, 800, 800])
+            self.assertEqual(read_json(root / receipts.SCORE_PATH), score)
+
     def test_inclusive_boundaries_and_late_capture_cannot_improve_earlier_tiers(self):
         result = self.project()
         self.assertEqual([t["budget_tier"] for t in result["tiers"]], [10, 20, 50, 100])

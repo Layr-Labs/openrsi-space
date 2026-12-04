@@ -1,5 +1,4 @@
 """Resolve solver settings from a local file and explicit overrides."""
-import copy
 from pathlib import Path
 from openrsi_space.common import OpenRSIError, read_json
 from openrsi_space.contracts.evaluation import validate_evaluation_config
@@ -13,7 +12,7 @@ def evaluation_config(path: Path, overrides: dict | None = None, *, check_pricin
     if "platform_funded" in overrides and type(overrides["platform_funded"]) is not bool:
         raise OpenRSIError("platform_funded must be true or false.")
     if path.is_file():
-        config = copy.deepcopy(read_json(path))
+        config = read_json(path)
         if not isinstance(config, dict):
             raise OpenRSIError("evaluation.json must be an object.")
     else:
