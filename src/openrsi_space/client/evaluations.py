@@ -2,6 +2,7 @@
 from openrsi_space.compatibility import ARTIFACT_PROTOCOL, DIAGNOSTICS_PROTOCOL
 from openrsi_space.compatibility import environment as _environment
 import base64
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ from openrsi_space.contracts.results import (
 )
 from openrsi_space.contracts.accounting import evaluation_models, pricing_schedule
 from openrsi_space.challenge.catalog import initial_problems
+from openrsi_space.contracts.package import is_package, validate_problem, require_no_receipt
 from .configuration import evaluation_config
 from .state import request_lock, private_json, export_private_json
 from . import transport
@@ -28,7 +30,7 @@ MAX_SOURCE_BYTES = 8 * 1024 * 1024
 
 def request_body(submission: Path, base: str, *, judge=None, context=None,
                  evaluation_overrides=None, pricing=None, check_pricing=True, execution=None,
-                 publication=None, problem_release=None) -> dict:
+                 publication=None, problem_release=None, problem=None) -> dict:
     from openrsi_space.publication import publication_choices
     publication = publication_choices(publication, require_public=True)
     config = evaluation_config(submission / "evaluation.json", evaluation_overrides,
@@ -44,8 +46,21 @@ def request_body(submission: Path, base: str, *, judge=None, context=None,
         raise OpenRSIError("Missing build recipe in harness source.")
     from .source_limits import measure, check, DEFAULT_EXPANDED_BYTES
     check(measure(snapshot, archive), DEFAULT_EXPANDED_BYTES, MAX_SOURCE_BYTES)
-    problem_set, mode = initial_problems(release=problem_release), "remote"
+    problem_set, mode = initial_problems(release=problem_release) if problem is None else [], "remote"
+    if problem is not None:
+        if problem_release is not None and problem.get("release") != problem_release:
+            raise OpenRSIError("Selected problem and requested release differ.")
+        if problem.get("adapter") is not None:
+            problem = validate_problem(problem)
+            if judge is not None and judge != problem["judge"]:
+                raise OpenRSIError("Use the selected problem's judgment contract.")
+            judge = deepcopy(problem["judge"])
+        elif [problem] != initial_problems(release=problem.get("release")):
+            raise OpenRSIError("Unsupported legacy problem contract.")
+        problem_set = [deepcopy(problem)]
     if _environment("OPENRSI_LOCAL_ECDSA") == "1":
+        if is_package({"problem_set": problem_set}):
+            raise OpenRSIError("Package evaluations cannot use the local ECDSA evidence mode.")
         if _environment("OPENRSI_LOCAL_TEST") == "1":
             raise OpenRSIError("Choose OPENRSI_LOCAL_ECDSA or OPENRSI_LOCAL_TEST, not both.")
         if urllib.parse.urlsplit(base).hostname not in {"127.0.0.1", "localhost", "::1"}:
@@ -55,9 +70,13 @@ def request_body(submission: Path, base: str, *, judge=None, context=None,
         if urllib.parse.urlsplit(base).hostname not in {"127.0.0.1", "localhost", "::1"}:
             raise OpenRSIError("Local-test evaluations require a loopback service.")
         fixture_path = _environment("OPENRSI_LOCAL_PROBLEM_SET")
-        if not fixture_path:
+        if problem is not None and fixture_path:
+            raise OpenRSIError("Explicit server problem selection cannot be combined with local fixture overrides.")
+        if not fixture_path and problem is None:
             raise OpenRSIError("Local-test mode requires OPENRSI_LOCAL_PROBLEM_SET.")
-        problem_set, mode = read_json(Path(fixture_path)), "local-test"
+        if problem is None:
+            problem_set = read_json(Path(fixture_path))
+        mode = "local-test"
     return {"protocol": PROTOCOL,
             "source": {"digest": snapshot["version"], "archive_base64": base64.b64encode(archive).decode()},
             "evaluation": config, "problem_set": problem_set,
@@ -92,13 +111,21 @@ class RemoteClient:
         return legacy if legacy.is_file() else self.state / "remote/pending" / name
 
     def submit(self, submission: Path, *, judge=None, model_token=None, evaluation_overrides=None,
-               execution=None, publication=None, problem_release=None, local_check=None, auto_publication=None, _quote_retry=False):
+               execution=None, publication=None, problem_release=None, problem=None,
+               local_check=None, auto_publication=None, _quote_retry=False):
         if os.environ.get("GITHUB_ACTIONS") == "true":
             raise OpenRSIError("GitHub Actions must retrieve an existing result through openrsi-space yukon-run.")
         submission = submission.resolve()
         body = request_body(submission, self.base, judge=judge, evaluation_overrides=evaluation_overrides,
                             check_pricing=False, execution=execution, publication=publication,
-                            problem_release=problem_release)
+                            problem_release=problem_release, problem=problem)
+        if is_package(body):
+            if platform_access(body["evaluation"]):
+                raise OpenRSIError("Package evaluations currently require personal API access or a server with model access disabled; platform funding is unsupported.")
+            if auto_publication is not None:
+                require_no_receipt(body)
+            if local_check is not None and local_check.get("status") != "prepared-package":
+                raise OpenRSIError("ECDSA local-readiness records do not apply to package evaluations.")
         from openrsi_space.credentials import require_remote_models, decode_remote_access
         require_remote_models(evaluation_models(body['evaluation']))
         if local_check is not None:
@@ -190,7 +217,7 @@ class RemoteClient:
         if identity is None:
             return self.submit(submission, judge=judge, model_token=model_token,
                                evaluation_overrides=evaluation_overrides, execution=execution,
-                               publication=publication, problem_release=problem_release,
+                               publication=publication, problem_release=problem_release, problem=problem,
                                local_check=local_check, auto_publication=auto_publication, _quote_retry=True)
         return {"evaluation_id": identity, "request_id": request["request_id"],
                 "source_digest": body["source"]["digest"], "evidence_mode": body["evidence_mode"],
@@ -213,6 +240,20 @@ class RemoteClient:
         if result["status"] in TERMINAL:
             private_json(self.folder(identity) / "result.json", result)
         return result
+
+    def outcome(self, identity, result=None, *, persist=True):
+        from openrsi_space.contracts.package import validate_outcome
+        session = self.session(identity)
+        if not is_package(session["request"]):
+            raise OpenRSIError("This evaluation uses the ECDSA receipt flow.")
+        result = self.status(identity) if result is None else result
+        bound_result(result, session["request"], identity)
+        document = json.loads(transport.solver_fetch(
+            self.base, f"/evaluations/{identity}/outcomes", self.bearer))
+        graded = validate_outcome(document, result, session["request"])
+        if persist:
+            private_json(self.folder(identity) / "outcome.json", graded)
+        return graded
 
     def clear_pending(self, session):
         body = {k: v for k, v in session["request"].items() if k != "request_id"}
@@ -305,6 +346,10 @@ class RemoteClient:
                         # The remote response is untrusted terminal text.
                         raise OpenRSIError(f"Remote evaluation {result['status']}; reason: "
                                             f"{json.dumps(reason, ensure_ascii=True)}; retained details: {folder}")
+                    if is_package(session["request"]):
+                        artifact = self.outcome(identity, result)
+                        self.clear_pending(session)
+                        return artifact
                     artifact = judgment(result, session["request"])
                     private_json(folder / "judgment.json", artifact)
                     private_json(folder / "verification.json", verification_reference(result, session["request"]))
@@ -314,6 +359,7 @@ class RemoteClient:
 
     def export_reference(self, identity, submission=None):
         session = self.session(identity)
+        require_no_receipt(session["request"])
         submission = Path(submission).resolve() if submission is not None else Path(session["submission"])
         snapshot, _ = source_snapshot(submission, session.get("execution"))
         if (snapshot["version"] != session["request"]["source"]["digest"]

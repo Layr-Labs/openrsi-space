@@ -27,6 +27,37 @@ class PublicCatalog:
     def get(self, route):
         return json.loads(fetch(self.base + route, ""))
 
+    def problem(self, identity, *, release=None, version=None):
+        """Select an executable server contract, never an unprepared source entry."""
+        from openrsi_space.challenge.catalog import initial_problems
+        from openrsi_space.contracts.results import digest
+        from openrsi_space.contracts.package import validate_problem
+        from .transport import HTTPFailure
+        try:
+            catalog = self.get("/public/problems")
+        except HTTPFailure as error:
+            if error.status in {401, 403, 404}:
+                raise OpenRSIError(f"Cannot read this server's public problem catalog (HTTP {error.status}); the operator must verify package API deployment and routing before using --problem.") from None
+            raise
+        if (not isinstance(catalog, dict) or catalog.get("version") != 1
+                or not isinstance(catalog.get("problems"), list)
+                or any(not isinstance(p, dict) for p in catalog["problems"])):
+            raise OpenRSIError("Evaluator returned an invalid problem catalog.")
+        matches = [p for p in catalog["problems"] if p.get("id") == identity
+                   and (release is None or p.get("release") == release)
+                   and (version is None or digest([p]) == version)]
+        if not matches:
+            raise OpenRSIError("No matching runnable problem on this server. Use problem list --server; source sync alone does not enable execution.")
+        if len(matches) != 1:
+            choices = ", ".join(f"{p.get('release')} ({digest([p])})" for p in matches)
+            raise OpenRSIError("Several runnable contracts match. Select --problem-release or --problem-version: " + choices)
+        problem = matches[0]
+        if problem.get("adapter") is None and identity == "ecdsa.fail":
+            if [problem] != initial_problems(release=problem.get("release")):
+                raise OpenRSIError("Update the client to match the server's ECDSA contract.")
+            return problem
+        return validate_problem(problem)
+
     def search(self, *, source=None, **filters):
         if source is not None and not SHA.fullmatch(source):
             raise OpenRSIError("Harness source identity must be a SHA-256 hash.")

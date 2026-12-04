@@ -138,8 +138,11 @@ def build_parser():
     remote_limits.add_argument('package', nargs='?', type=Path, help='Optional harness directory to measure without uploading.')
     remote_submit = remote_sub.add_parser("submit", help="Upload harness source and queue one evaluation.")
     remote_submit.add_argument("package", help="Path to your harness source directory.")
-    remote_submit.add_argument("--problem-release", choices=list(PROBLEM_RELEASES),
-                               help="Must match the evaluator's assigned release; default: v1.")
+    remote_submit.add_argument("--problem", help="Select a runnable problem ID from the server; omit for the existing ECDSA flow.")
+    remote_submit.add_argument("--problem-release",
+                               help="Select a server release with --problem; otherwise select the installed ECDSA release (default: v1).")
+    remote_submit.add_argument("--problem-version",
+                               help="With --problem, pin the SHA-256 of its complete problem_set contract.")
     publication_options(remote_submit)
     publication_command = remote_sub.add_parser('publication', help='Inspect Yukon publication without starting research.')
     publication_command.add_argument('id', help='Evaluation UUID; use the original --state directory.')
