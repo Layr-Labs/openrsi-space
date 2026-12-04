@@ -1,3 +1,0 @@
-include build_backend.py problem-sources.json
-recursive-include src/openrsi_space/problem-set *
-global-exclude *.pyc *.pyo

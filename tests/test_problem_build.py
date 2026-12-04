@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from build_backend import prepare
+from openrsi_space.build_backend import prepare
 from openrsi_space.challenge.repository import source_digest
 from openrsi_space.common import OpenRSIError
 
@@ -26,7 +26,7 @@ class ProblemBuildTests(unittest.TestCase):
         self.git("init", "--quiet")
         self.commit()
         self.client = self.root / "client"
-        self.client.mkdir()
+        (self.client / "src/openrsi_space").mkdir(parents=True)
         self.lock = {
             "repository": str(self.repo), "commit": self.git("rev-parse", "HEAD"),
             "problems": [{"source": "problems/example/content/problem", "destination": "example",
@@ -44,7 +44,7 @@ class ProblemBuildTests(unittest.TestCase):
                  "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture")
 
     def write_lock(self):
-        (self.client / "problem-sources.json").write_text(json.dumps(self.lock))
+        (self.client / "src/openrsi_space/problem-sources.json").write_text(json.dumps(self.lock))
 
     def test_fetches_exact_revision_and_reuses_verified_content_offline(self):
         (self.source / "description.md").write_text("Later statement\n")
@@ -52,7 +52,7 @@ class ProblemBuildTests(unittest.TestCase):
         prepare(self.client)
         self.assertEqual((self.target / "description.md").read_text(), "Pinned statement\n")
         self.assertEqual(source_digest(self.target), self.lock["problems"][0]["sha256"])
-        with patch("build_backend.sync", side_effect=AssertionError("Unexpected fetch")):
+        with patch("openrsi_space.build_backend.sync", side_effect=AssertionError("Unexpected fetch")):
             prepare(self.client)
 
     def test_wrong_checksum_does_not_install_content(self):
@@ -66,7 +66,7 @@ class ProblemBuildTests(unittest.TestCase):
         prepare(self.client)
         path = self.target / "description.md"
         path.write_text("Local edit\n")
-        with patch("build_backend.sync", side_effect=AssertionError("Unexpected fetch")), \
+        with patch("openrsi_space.build_backend.sync", side_effect=AssertionError("Unexpected fetch")), \
                 self.assertRaisesRegex(OpenRSIError, "Preserve any edits"):
             prepare(self.client)
         self.assertEqual(path.read_text(), "Local edit\n")

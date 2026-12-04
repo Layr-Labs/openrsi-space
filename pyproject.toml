@@ -1,7 +1,7 @@
 [build-system]
 requires = ["setuptools>=68"]
-build-backend = "build_backend"
-backend-path = ["."]
+build-backend = "openrsi_space.build_backend"
+backend-path = ["src"]
 
 [project]
 name = "openrsi-space"
@@ -18,7 +18,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "*" = ["README.md"]
-openrsi_space = ["runtime/*.py", "problem-set/*.md", "problem-set/ecdsa-fail/**/*", "pricing/*.json"]
+openrsi_space = ["problem-sources.json", "runtime/*.py", "problem-set/*.md", "problem-set/ecdsa-fail/**/*", "pricing/*.json"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["**/__pycache__/*", "**/*.pyc", "**/*.pyo"]

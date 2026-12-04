@@ -5,7 +5,7 @@ import shutil
 import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from openrsi_space.challenge.repository import SHA, source_digest, sync
@@ -14,7 +14,7 @@ from openrsi_space.common import OpenRSIError, safe_relative
 
 def prepare(root=ROOT):
     """Fetch only during a source build; installed clients never need this step."""
-    lock = json.loads((root / "problem-sources.json").read_text())
+    lock = json.loads((root / "src/openrsi_space/problem-sources.json").read_text())
     if not SHA.fullmatch(lock["commit"]):
         raise OpenRSIError("Problem builds require an exact source commit.")
     parent = root / "src/openrsi_space/problem-set"

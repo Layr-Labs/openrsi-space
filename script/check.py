@@ -16,7 +16,7 @@ def run(*args, cwd=ROOT, env=None, stdout=None):
 
 
 def main():
-    run(sys.executable, "build_backend.py")
+    run(sys.executable, "src/openrsi_space/build_backend.py")
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join(
         str(ROOT / path) for path in ("src", "tests"))}
     run(sys.executable, "-m", "unittest", "discover", "-s", "tests", env=environment)
@@ -24,8 +24,7 @@ def main():
         work = Path(temporary)
         source = work / "source"
         source.mkdir()
-        for name in ("pyproject.toml", "README.md", "build_backend.py", "problem-sources.json", "MANIFEST.in"):
-            shutil.copy2(ROOT / name, source / name)
+        shutil.copy2(ROOT / "pyproject.toml", source / "pyproject.toml")
         shutil.copytree(ROOT / "src", source / "src", ignore=shutil.ignore_patterns(
             "__pycache__", "*.pyc", "*.pyo", "*.egg-info"))
         package = source / "src/openrsi_space"
@@ -33,8 +32,11 @@ def main():
                   for path in package.rglob("*") if path.is_file()}
         manifest = work / "package-hashes.json"
         manifest.write_text(json.dumps(hashes))
-        # Build the wheel through a source distribution too, so both retain the
-        # verified content and backend after removal from the client Git tree.
+        # Production exports only tracked src/ and pyproject.toml. Exercise that
+        # shape without generated problem files, then install via an sdist.
+        lock = json.loads((package / "problem-sources.json").read_text())
+        for problem in lock["problems"]:
+            shutil.rmtree(package / "problem-set" / problem["destination"])
         run("uv", "build", "--out-dir", str(work / "dist"), cwd=source)
         wheels = list((work / "dist").glob("*.whl"))
         if len(wheels) != 1:
