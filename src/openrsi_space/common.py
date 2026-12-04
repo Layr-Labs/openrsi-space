@@ -9,6 +9,7 @@ import math
 from pathlib import Path, PurePosixPath
 import re
 import struct
+from typing import Any
 import uuid
 import zipfile
 
@@ -144,14 +145,12 @@ def _bundle_hashes(files: dict[str, bytes]) -> tuple[str, dict[str, str]]:
     return hashlib.sha256(canonical(hashes)).hexdigest(), hashes
 
 
-def _bundle_manifest(files: dict[str, bytes]) -> str:
+def _bundle_snapshot(files: dict[str, bytes]) -> tuple[dict[str, Any], bytes]:
     manifests = [name for name in ("problem.json", "harness.json", "run.json") if name in files]
     if len(manifests) != 1 or RESERVED in files:
         raise OpenRSIError("A bundle must contain exactly one problem, harness, or run manifest.")
-    return manifests[0]
-
-
-def _bundle_snapshot(files: dict[str, bytes], manifest: str, document: dict) -> dict:
+    manifest = manifests[0]
+    document = json.loads(files[manifest])
     validate_document(document)
     if manifest != f"{document['kind']}.json":
         raise OpenRSIError("Manifest filename and kind disagree.")
@@ -162,34 +161,23 @@ def _bundle_snapshot(files: dict[str, bytes], manifest: str, document: dict) -> 
         if any(part in IGNORED or part.startswith(".env") for part in PurePosixPath(name).parts):
             raise OpenRSIError(f"Excluded file in bundle: {name}")
     version, hashes = _bundle_hashes(files)
-    return {
+    snapshot = {
         "schema_version": 1, "kind": document["kind"], "id": document["id"],
         "version": version, "document": document, "files": hashes,
     }
+    snapshot_bytes = canonical(snapshot)
+    return snapshot, snapshot_bytes
 
 
 def make_bundle(files: dict[str, bytes]) -> tuple[dict, bytes]:
-    manifest = _bundle_manifest(files)
-    snapshot = _bundle_snapshot(files, manifest, json.loads(files[manifest]))
+    snapshot, snapshot_bytes = _bundle_snapshot(files)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, data in sorted({**files, RESERVED: canonical(snapshot)}.items()):
+        for name, data in sorted({**files, RESERVED: snapshot_bytes}.items()):
             info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, data)
     return snapshot, buffer.getvalue()
-
-
-def _read_bundle_snapshot(files: dict[str, bytes]) -> dict:
-    manifest = _bundle_manifest(files)
-    snapshot = _bundle_snapshot(files, manifest, json.loads(files[manifest]))
-    # Preserve errors for values that cannot be serialized in the snapshot.
-    canonical(snapshot)
-    for name in files:
-        # A legacy filename may outgrow the ZIP header when encoded as UTF-8.
-        if len(name) > 0xffff // 4:
-            struct.pack("<H", len(name.encode()))
-    return snapshot
 
 
 def open_bundle(content: bytes) -> tuple[dict, dict[str, bytes]]:
@@ -209,10 +197,13 @@ def open_bundle(content: bytes) -> tuple[dict, dict[str, bytes]]:
                     raise OpenRSIError("Directory entries and symlinks are not supported.")
                 files[entry.filename] = archive.read(entry)
         declared = json.loads(files.pop(RESERVED))
-        actual = _read_bundle_snapshot(files)
-        if declared != actual:
+        snapshot, _ = _bundle_snapshot(files)
+        # A legacy filename may outgrow the ZIP header when encoded as UTF-8.
+        for name in files:
+            struct.pack("<H", len(name.encode()))
+        if declared != snapshot:
             raise OpenRSIError("Bundle does not match its content hashes.")
-        return actual, files
+        return snapshot, files
     except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as error:
         raise OpenRSIError(f"Invalid bundle: {error}") from error
 

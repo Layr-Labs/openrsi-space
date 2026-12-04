@@ -196,16 +196,23 @@ class BundleValidationTests(unittest.TestCase):
                 self.assert_bundle_error(self.bundle(extra=[(name, b"")]), f"Excluded file in bundle: {name}")
 
     def test_legacy_filename_must_fit_when_encoded_as_utf8(self):
-        length = 32768
-        name = "é" * length
-        self.files[name] = b""
-        with self.assertRaises(struct.error) as expected:
-            make_bundle(self.files)
-        wire_name = "x" * length
-        members = [(key if key != name else wire_name, data) for key, data in self.files.items()]
-        archive = zip_members([*members, (RESERVED, b"{}")])
-        archive = archive.replace(wire_name.encode(), name.encode("cp437"))
-        self.assert_bundle_error(archive, str(expected.exception), struct.error)
+        for name in ("x" + "é" * 32767, "é" * 32768):
+            utf8_length = len(name.encode())
+            with self.subTest(utf8_length=utf8_length):
+                files = {**self.files, name: b""}
+                wire_name = "y" * len(name)
+                members = [*self.files.items(), (wire_name, b"")]
+                if utf8_length == 65535:
+                    snapshot, _ = make_bundle(files)
+                    archive = zip_members([*members, (RESERVED, canonical(snapshot))])
+                    archive = archive.replace(wire_name.encode(), name.encode("cp437"))
+                    self.assertEqual(open_bundle(archive), (snapshot, files))
+                else:
+                    with self.assertRaises(struct.error) as expected:
+                        make_bundle(files)
+                    archive = zip_members([*members, (RESERVED, b"{}")])
+                    archive = archive.replace(wire_name.encode(), name.encode("cp437"))
+                    self.assert_bundle_error(archive, str(expected.exception), struct.error)
 
     def test_compressed_size_expanded_size_and_entry_count_limits(self):
         archive = self.bundle()
