@@ -28,6 +28,10 @@ if ! command -v openrsi-space >/dev/null 2>&1; then
 fi
 ```
 
+Source installation also downloads the checksum-verified ECDSA content from a
+pinned revision of the public `openrsi-problems` repository. The installed package
+retains it for offline use; ECDSA's evaluator and submission identity are unchanged.
+
 Use the installed command directly, not an old checkout's `uv run`. It fetches its
 tested Dungeness runtime. You do not need `yukon clone` for the automatic dashboard;
 keep any optional Yukon receipt-checking checkout pinned.
