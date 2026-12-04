@@ -4,12 +4,11 @@ The same functions can run on a dedicated worker. Local builds are not official
 evidence, and this module does not accept provider credentials.
 """
 from __future__ import annotations
-from openrsi_space.compatibility import image_source, image_runtime_root, LEGACY_STATE, PROBLEM_PREFIX
+from openrsi_space.compatibility import image_source, image_runtime_root, LEGACY_STATE
 
 import hashlib
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
@@ -60,8 +59,7 @@ def create_starter(target: Path) -> dict:
 
 
 def docker_output(argv: list[str], *, timeout=120) -> str:
-    from openrsi_space.job_control import check_cancelled
-    from openrsi_space.job_control import signal_group
+    from openrsi_space.job_control import check_cancelled, signal_group
     import signal
     check_cancelled()
     try:
@@ -118,51 +116,48 @@ def build(state: Path, harness_path: Path, *, timeout=1200) -> dict:
         return metadata
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "source.zip").write_bytes(bundle)
-    try:
-        with tempfile.TemporaryDirectory(prefix="openrsi-build-", dir=folder) as temporary:
-            context = Path(temporary)
-            extract_bundle(bundle, context)
-            # Bundle identities contain bytes, not host permissions. Normalize
-            # COPY inputs so a restrictive service umask cannot break non-root
-            # container users or silently change a content-addressed build.
-            for item in context.rglob("*"):
-                item.chmod(0o755 if item.is_dir() else 0o644)
-            source_tag = f"openrsi-source:{identity}"
-            docker_output(["build", "--label", f"openrsi.source={snapshot['version']}",
-                           "--tag", source_tag, "--file", str(context / execution["dockerfile"]),
-                           str(context)], timeout=timeout)
-            base_id = docker_output(["image", "inspect", source_tag, "--format", "{{.Id}}"])
-            if not IMAGE_RE.fullmatch(base_id):
-                raise OpenRSIError("Docker did not return an immutable image identity.")
-            # BuildKit cannot resolve bare local image IDs in FROM. Use a content-named
-            # local tag and verify it against the recorded ID before every evaluation.
-            base_tag = f"openrsi-source-image:{base_id.removeprefix('sha256:')}"
-            docker_output(["tag", base_id, base_tag])
-            wrapper = context / ".openrsi-wrapper"
-            wrapper.mkdir()
-            (wrapper / "launch.py").write_bytes(launcher)
-            write_json(wrapper / "execution.json", execution)
-            (wrapper / "Dockerfile").write_text(
-                f"FROM {base_tag}\nUSER root\n"
-                "COPY launch.py execution.json /opt/openrsi/\n"
-                "RUN command -v python3 && command -v bash\n"
-                "ENTRYPOINT []\nCMD [\"/bin/bash\"]\n"
-                "WORKDIR /workspace/repo\n"
-            )
-            for item in wrapper.iterdir():
-                item.chmod(0o644)
-            image_tag = f"openrsi-harness:{identity}"
-            docker_output(["build", "--network", "none", "--label",
-                           f"openrsi.source={snapshot['version']}", "--tag", image_tag,
-                           str(wrapper)], timeout=timeout)
-            image_id = docker_output(["image", "inspect", image_tag, "--format", "{{.Id}}"])
-            if not IMAGE_RE.fullmatch(image_id):
-                raise OpenRSIError("Docker did not return an immutable image identity.")
-            artifact_tag = f"openrsi-image:{image_id.removeprefix('sha256:')}"
-            docker_output(["tag", image_id, artifact_tag])
-    except Exception:
-        # An interrupted build has no successful build record and is safe to retry.
-        raise
+    # An interrupted build has no successful build record and is safe to retry.
+    with tempfile.TemporaryDirectory(prefix="openrsi-build-", dir=folder) as temporary:
+        context = Path(temporary)
+        extract_bundle(bundle, context)
+        # Bundle identities contain bytes, not host permissions. Normalize
+        # COPY inputs so a restrictive service umask cannot break non-root
+        # container users or silently change a content-addressed build.
+        for item in context.rglob("*"):
+            item.chmod(0o755 if item.is_dir() else 0o644)
+        source_tag = f"openrsi-source:{identity}"
+        docker_output(["build", "--label", f"openrsi.source={snapshot['version']}",
+                       "--tag", source_tag, "--file", str(context / execution["dockerfile"]),
+                       str(context)], timeout=timeout)
+        base_id = docker_output(["image", "inspect", source_tag, "--format", "{{.Id}}"])
+        if not IMAGE_RE.fullmatch(base_id):
+            raise OpenRSIError("Docker did not return an immutable image identity.")
+        # BuildKit cannot resolve bare local image IDs in FROM. Use a content-named
+        # local tag and verify it against the recorded ID before every evaluation.
+        base_tag = f"openrsi-source-image:{base_id.removeprefix('sha256:')}"
+        docker_output(["tag", base_id, base_tag])
+        wrapper = context / ".openrsi-wrapper"
+        wrapper.mkdir()
+        (wrapper / "launch.py").write_bytes(launcher)
+        write_json(wrapper / "execution.json", execution)
+        (wrapper / "Dockerfile").write_text(
+            f"FROM {base_tag}\nUSER root\n"
+            "COPY launch.py execution.json /opt/openrsi/\n"
+            "RUN command -v python3 && command -v bash\n"
+            "ENTRYPOINT []\nCMD [\"/bin/bash\"]\n"
+            "WORKDIR /workspace/repo\n"
+        )
+        for item in wrapper.iterdir():
+            item.chmod(0o644)
+        image_tag = f"openrsi-harness:{identity}"
+        docker_output(["build", "--network", "none", "--label",
+                       f"openrsi.source={snapshot['version']}", "--tag", image_tag,
+                       str(wrapper)], timeout=timeout)
+        image_id = docker_output(["image", "inspect", image_tag, "--format", "{{.Id}}"])
+        if not IMAGE_RE.fullmatch(image_id):
+            raise OpenRSIError("Docker did not return an immutable image identity.")
+        artifact_tag = f"openrsi-image:{image_id.removeprefix('sha256:')}"
+        docker_output(["tag", image_id, artifact_tag])
     metadata = {"schema_version": 1, "id": identity, **recipe, "image_id": image_id,
                 "image_tag": image_tag, "artifact_tag": artifact_tag, "execution": execution,
                 "harness": {key: snapshot[key] for key in ("id", "version")},
