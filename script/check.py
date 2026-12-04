@@ -9,8 +9,10 @@ import json
 import os
 import shutil
 import signal
+import site
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 import unittest
@@ -70,8 +72,9 @@ def test_runner(**options):
     return unittest.TextTestRunner(warnings=None if sys.warnoptions else "default", **options)
 
 
-def run_worker(module, expected, report_path, import_path):
-    sys.path[:] = json.loads(import_path)
+def run_worker(module, expected, report_path):
+    if not sys.flags.safe_path:
+        sys.path[0] = str(ROOT)
     # Discovery already emitted import output in serial order.
     with open(os.devnull, "w", encoding="utf-8") as output, redirect_stdout(output), redirect_stderr(output):
         loader = unittest.TestLoader()
@@ -121,11 +124,11 @@ async def run_worker_process(*args, stdout=None, stderr=None):
             await process.wait()
 
 
-async def run_target(module, expected, report_path, import_path, slots):
+async def run_target(module, expected, report_path, slots):
     async with slots:
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
             returncode = await run_worker_process(
-                str(CHECK), "--_worker", module, str(expected), str(report_path), import_path,
+                str(CHECK), "--_worker", module, str(expected), str(report_path),
                 stdout=stdout, stderr=stderr,
             )
             stdout.seek(0)
@@ -206,11 +209,10 @@ def print_suite_result(reports, elapsed, broken):
 
 async def parallel_checks(targets, jobs, directory):
     slots = asyncio.Semaphore(jobs)
-    import_path = json.dumps(sys.path)
     started = time.perf_counter()
     paths = {module: directory / f"{index}.json" for index, module in enumerate(targets)}
     tasks = {
-        module: asyncio.create_task(run_target(module, targets[module], paths[module], import_path, slots))
+        module: asyncio.create_task(run_target(module, targets[module], paths[module], slots))
         for module in sorted(targets, key=targets.__getitem__, reverse=True)
     }
     reports = []
@@ -290,14 +292,31 @@ def test_exit_code(tests_run, skipped, successful):
     return int(not successful)
 
 
-def run_tests(jobs):
+def run_tests(jobs, startup_pythonpath):
     limit = jobs if jobs is not None else max(1, os.cpu_count() or 1)
     if limit == 1:
         return asyncio.run(supervise_workers(run_worker_process, "-m", "unittest", "discover", "-s", "tests"))
     index = 0 if sys.flags.safe_path else 1
     if not sys.flags.safe_path:
         sys.path[0] = str(ROOT)
-    sys.path[index:index] = [str(ROOT / name) for name in ("src", "tests")]
+    caller_only = set()
+    if startup_pythonpath:
+        stdlib = Path(sysconfig.get_path("stdlib"))
+        stdlib_zip = stdlib.with_name(f"python{sys.version_info.major}{sys.version_info.minor}.zip")
+        interpreter_paths = [
+            stdlib, stdlib_zip, sysconfig.get_config_var("DESTSHARED"),
+            *(sysconfig.get_path(name) for name in ("platstdlib", "purelib", "platlib")),
+            *site.getsitepackages(),
+        ]
+        if site.ENABLE_USER_SITE:
+            interpreter_paths.append(site.getusersitepackages())
+        # Python may already have deduplicated caller and interpreter entries.
+        caller_only = startup_pythonpath - {os.path.realpath(path) for path in interpreter_paths if path}
+    repo_paths = [str(ROOT / name) for name in ("src", "tests")]
+    sys.path[index:] = repo_paths + [
+        path for path in sys.path[index:]
+        if path not in repo_paths and (not caller_only or os.path.realpath(path) not in caller_only)
+    ]
     loader = ModuleLoader()
     suite = loader.discover("tests")
     if loader.serial or loader.errors or not loader.targets or (
@@ -324,13 +343,16 @@ def main():
     parser.add_argument("--jobs", type=positive_jobs, default=os.environ.get("OPENRSI_CHECK_JOBS"))
     parser.add_argument("--unittest", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    previous_pythonpath = os.environ.get("PYTHONPATH")
+    startup_pythonpath = set()
+    if previous_pythonpath and not sys.flags.ignore_environment:
+        startup_pythonpath = {os.path.realpath(path) for path in previous_pythonpath.split(os.pathsep)}
     os.chdir(ROOT)
     if not args.unittest:
         run(sys.executable, "src/openrsi_space/build_backend.py")
-    previous_pythonpath = os.environ.get("PYTHONPATH")
     os.environ["PYTHONPATH"] = os.pathsep.join(str(ROOT / name) for name in ("src", "tests"))
     try:
-        status = run_tests(args.jobs)
+        status = run_tests(args.jobs, startup_pythonpath)
     finally:
         if previous_pythonpath is None:
             os.environ.pop("PYTHONPATH", None)

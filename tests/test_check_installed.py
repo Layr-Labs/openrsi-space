@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 import traceback
@@ -77,9 +78,9 @@ class InstalledCheckTests(unittest.TestCase):
                 patch.object(installed.subprocess, "check_output", side_effect=check_output):
             manifest = Path(temporary) / "manifest.json"
             manifest.write_text("{}")
-            try:
-                installed.check_installed(manifest)
-            except AssertionError as error:
-                self.assertIn("absent-state-status", traceback.extract_tb(error.__traceback__)[-1].line)
-            else:
-                self.fail("the journey command created state without failing the check")
+            with self.assertRaises(AssertionError) as caught:
+                try:
+                    installed.check_installed(manifest)
+                finally:
+                    frames = traceback.extract_tb(sys.exc_info()[2])
+            self.assertIn("absent-state-status", frames[-1].line, str(caught.exception))

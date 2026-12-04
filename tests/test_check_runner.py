@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from textwrap import dedent
 import time
@@ -40,8 +41,8 @@ class CheckRunnerTests(unittest.TestCase):
     def write_test(self, name, source):
         (self.root / "tests" / f"test_{name}.py").write_text(dedent(source))
 
-    def run_python(self, *args, env=None):
-        return subprocess.run([sys.executable, *args], cwd=self.root, env=env or self.env,
+    def run_python(self, *args, env=None, cwd=None):
+        return subprocess.run([sys.executable, *args], cwd=cwd or self.root, env=env or self.env,
                               capture_output=True, text=True, timeout=30)
 
     def run_check(self, *args, **kwargs):
@@ -120,28 +121,38 @@ class CheckRunnerTests(unittest.TestCase):
         """)
         self.assert_parity()
 
-    def test_safe_path_prefers_repo_modules_over_pythonpath(self):
+    def test_repo_modules_are_used_without_caller_pythonpath(self):
         source = self.root / "src"
-        stale = self.root / "stale"
+        stale = self.root / "tmp" / "stale"
         for directory in (source, stale):
             directory.mkdir()
             (directory / "example_module.py").write_text(f"ORIGIN = {directory.name!r}\n")
+        (stale / "caller_only_module.py").touch()
+        (stale / "yaml.py").write_text("raise RuntimeError('caller copy of PyYAML')\n")
         self.write_test("imports", """
             import unittest
             from example_module import ORIGIN
+            from yaml import safe_load
+
+            with unittest.TestCase().assertRaises(ModuleNotFoundError):
+                import caller_only_module
 
             class Cases(unittest.TestCase):
                 def test_origin(self):
                     self.assertEqual(ORIGIN, "src")
+                    self.assertEqual(safe_load("key: value"), {"key": "value"})
         """)
-        env = {**self.env, "PYTHONPATH": str(stale)}
-        args = ("-B", "-P", "script/check.py", "--unittest")
-        serial = self.run_python(*args, "--jobs", "1", env=env)
-        parallel = self.run_python(*args, env=env)
-        self.assertEqual(serial.returncode, 0, serial.stderr)
-        self.assertEqual(parallel.returncode, serial.returncode, parallel.stderr)
-        self.assertEqual(parallel.stdout, serial.stdout)
-        self.assertEqual(self.normalized(parallel.stderr), self.normalized(serial.stderr))
+        pythonpath = os.pathsep.join([stale.name, sysconfig.get_path("stdlib"), sysconfig.get_path("purelib")])
+        for flags, safe_path in (((), ""), (("-P",), ""), (("-P",), "1")):
+            with self.subTest(flags=flags, safe_path=safe_path):
+                env = {**self.env, "PYTHONPATH": pythonpath, "PYTHONSAFEPATH": safe_path}
+                args = ("-B", *flags, str(self.check), "--unittest")
+                serial = self.run_python(*args, "--jobs", "1", env=env, cwd=stale.parent)
+                parallel = self.run_python(*args, env=env, cwd=stale.parent)
+                self.assertEqual(serial.returncode, 0, serial.stderr)
+                self.assertEqual(parallel.returncode, serial.returncode, parallel.stderr)
+                self.assertEqual(parallel.stdout, serial.stdout)
+                self.assertEqual(self.normalized(parallel.stderr), self.normalized(serial.stderr))
 
     def test_module_fixture_skip_and_error_counts_match_unittest(self):
         for name, error in (("a", "unittest.SkipTest"), ("b", "RuntimeError")):
@@ -291,7 +302,16 @@ class CheckRunnerTests(unittest.TestCase):
             """)
         process = subprocess.Popen([sys.executable, *command], cwd=self.root, env=self.env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(process.communicate, timeout=10)
+
+        def reap():
+            try:
+                process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+
+        self.addCleanup(reap)
         self.addCleanup((self.root / "release").touch)
         pids = []
         for name in ("a", "b"):
@@ -346,7 +366,7 @@ class CheckRunnerTests(unittest.TestCase):
             with patch.object(asyncio, "create_subprocess_exec", return_value=process) as launch, \
                     patch.object(os, "killpg", side_effect=PermissionError) as killpg:
                 task = asyncio.create_task(runner.run_target(
-                    "test_fixture", 1, self.root / "0.json", "[]", asyncio.Semaphore(1)))
+                    "test_fixture", 1, self.root / "0.json", asyncio.Semaphore(1)))
                 await asyncio.wait_for(waiting.wait(), timeout=5)
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
