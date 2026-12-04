@@ -17,7 +17,11 @@ Run this check when you change the covered code, add another read of `record.jso
 
 ## Run the check
 
-Needs Python 3.12 and, except for `--facts` and `--repro`, a JDK and `tla2tools.jar` v1.7.4 (sha256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`; `check.py` refuses any other jar, and runs TLC from a private temp copy of the bytes it hashed). Java comes from `JAVA_HOME`, then `/opt/homebrew/opt/openjdk`, then `PATH`; the jar from `TLA2TOOLS_JAR`, then `~/.local/share/tlaplus/tla2tools-1.7.4.jar`. From the repository root:
+Needs Python 3.11 or later, the client's own minimum (the commands below use 3.12), and, except for `--facts` and `--repro`, a JDK and `tla2tools.jar` v1.7.4 (sha256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`; `check.py` refuses any other jar). Java comes from `JAVA_HOME`, then `/opt/homebrew/opt/openjdk`, then `PATH`; the jar from `TLA2TOOLS_JAR`, then `~/.local/share/tlaplus/tla2tools-1.7.4.jar`.
+
+`check.py` runs everything it executes in a private temp folder that it removes when the run ends: a copy of the jar bytes it hashed, a copy of the model, TLC's configs and state files, and the seeded Python copies of `--prove`. Java gets only `PATH`, the temp folder variables and the locale variables from the environment, so `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` and `JDK_JAVA_OPTIONS` cannot add flags or agents, and TLC does not report the run to tlapl.us. `java -version` is stopped after 30 seconds and each TLC run after 120 (`ERROR`, exit 2).
+
+From the repository root:
 
 ```sh
 python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py --facts   # code facts, paths and drift only, no Java
@@ -26,7 +30,7 @@ python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py      
 python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py --prove   # baseline, then four seeded breaks that the check and real Python must both catch
 ```
 
-Exit 0: the rule holds. Exit 1: the rule breaks (the report names the configuration and the TLC trace file), `--repro` shows the real `bundle` exporting files that validation never read, or `--prove` finds a result that is not the known one or a seeded break that is not caught (`PROVE FAILED`). Exit 2: setup error, `DRIFT`, code the script no longer recognizes (`OUT OF SYNC`), a fixture that no longer drives the code or a TLC run with no clear result (`ERROR`), or a model that cannot reach the states its rule is about (`UNREACHABLE`). `OUT OF SYNC`, `ERROR` and setup messages go to stderr; the report goes to stdout. TLC output goes to `--out DIR` (refused when `DIR` is a link to a folder that does not exist), or to a temp folder that is kept, and named in the last line, only when the run ends with exit 1 or 2; a run that removes its temp folder prints no trace file path. `--repro` works in temp folders; nothing is written to the checkout. It is not part of `make check`.
+Exit 0: the rule holds. Exit 1: the rule breaks (the report names the configuration and the TLC trace file), `--repro` shows the real `bundle` exporting files that validation never read, or `--prove` finds a result that is not the known one or a seeded break that is not caught (`PROVE FAILED`). Exit 2: setup error, `DRIFT`, code the script no longer recognizes (`OUT OF SYNC`), a fixture that no longer drives the code or a TLC run with no clear result (`ERROR`), or a model that cannot reach the states its rule is about (`UNREACHABLE`). `OUT OF SYNC`, `ERROR` and setup messages go to stderr; the report goes to stdout. A copy of each TLC config and each TLC log goes to `--out DIR` (refused when `DIR` is a link to a folder that does not exist), or to a temp folder that is kept, and named in the last line, only when the run ends with exit 1 or 2; a run that removes its temp folder prints no trace file path. Nothing in `DIR` is read or run: a `.tla` file there cannot stand in for a standard module, and a file or link that has the name of a config or log is replaced, not written through. `--repro` works in temp folders; nothing is written to the checkout. It is not part of `make check`.
 
 ## The three paths through `bundle`
 

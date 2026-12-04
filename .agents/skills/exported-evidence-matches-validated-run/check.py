@@ -48,6 +48,12 @@ TLA2TOOLS_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e05
 JAR_READ_LIMIT = 16 * 1024**2  # the pinned jar is 2.2 MB
 DEFAULT_JAR = Path.home() / f".local/share/tlaplus/tla2tools-{TLA2TOOLS_VERSION}.jar"
 HOMEBREW_JAVA = Path("/opt/homebrew/opt/openjdk/bin/java")
+JAR = "tla2tools.jar"  # the verified copy's name in the private folder
+# All that Java inherits: no JAVA_TOOL_OPTIONS, _JAVA_OPTIONS or JDK_JAVA_OPTIONS to add flags or agents,
+# no HOME, no secrets.
+JAVA_ENV = {name: value for name, value in os.environ.items()
+            if name in ("PATH", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "LANG", "LC_ALL", "LC_CTYPE")}
+JAVA_VERSION_SECONDS, TLC_SECONDS = 30, 120  # a TLC run here takes about a second
 
 BOUNDS = {"Generations": 2}
 RULE = "ExportMatchesCheckedFiles"
@@ -107,9 +113,10 @@ class OutOfSync(Exception):
     pass
 
 
-# What a failed setup or run raises: no client package, no temp folder, no Java, an unclear TLC result,
-# a fixture the code no longer accepts. Each ends the run with ERROR and exit 2, never exit 1.
-SETUP_ERRORS = (RuntimeError, OSError, ImportError)
+# What a failed setup or run raises: no client package, no temp folder, no Java, a TLC run that hangs
+# or has no clear result, a fixture the code no longer accepts. Each ends the run with ERROR and exit 2,
+# never exit 1.
+SETUP_ERRORS = (RuntimeError, OSError, ImportError, subprocess.TimeoutExpired)
 
 
 def to_stderr(message):
@@ -298,22 +305,35 @@ def show(facts):
     return ", ".join(f"{k}={tla_value(v)}" for k, v in facts.items())
 
 
-def write_cfg(path, constants, invariant):
+def cfg_text(constants, invariant):
     lines = ["SPECIFICATION Spec", "CONSTANTS"]
     lines += [f"    {k} = {tla_value(v)}" for k, v in constants.items()]
     lines += ["INVARIANTS", "    TypeOK", f"    {invariant}", "CHECK_DEADLOCK FALSE", ""]
-    path.write_text("\n".join(lines), encoding="utf-8")
+    return "\n".join(lines)
 
 
-def tlc(java, jar, work, cfg, invariant):
-    """(broken, metrics): whether TLC found the invariant broken. Anything unclear is an error."""
-    log = cfg.with_suffix(".out")
-    # -jar, not -cp: a class path splits at ":", and the jar's Main-class is tlc2.TLC.
+def write_new(path, text):
+    """Write text to a new file at path. A link or an old file there is removed first, never written through."""
+    path.unlink(missing_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), "w", encoding="utf-8") as stream:
+        stream.write(text)
+
+
+def tlc(java, private, work, name, constants, invariant):
+    """(broken, metrics): whether TLC found the invariant broken. Anything unclear is an error.
+    TLC reads and writes only in `private`, which `tools` filled, so nothing in `work` (--out) can stand in
+    for a standard module or be written through. `work` gets a copy of the config, and the log."""
+    config, log = cfg_text(constants, invariant), work / f"{name}.out"
+    (private / f"{name}.cfg").write_text(config, encoding="utf-8")
+    write_new(work / f"{name}.cfg", config)
+    # Every path is relative to cwd=private. NO_STATISTICS: TLC must not report this run to tlapl.us.
     # errors="replace": output that is not UTF-8 must still reach the log.
-    result = subprocess.run([java, "-XX:+UseParallelGC", "-jar", str(jar), "-workers", "1",
-                             "-metadir", str(work / "meta" / cfg.stem), "-config", str(cfg), str(work / SPEC.name)],
-                            cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    log.write_text(result.stdout + result.stderr, encoding="utf-8")
+    result = subprocess.run([java, "-XX:+UseParallelGC", "-Dutil.ExecutionStatisticsCollector.id=NO_STATISTICS",
+                             "-jar", JAR, "-workers", "1", "-metadir", f"meta/{name}",
+                             "-config", f"{name}.cfg", SPEC.name],
+                            cwd=private, env=JAVA_ENV, timeout=TLC_SECONDS,
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    write_new(log, result.stdout + result.stderr)
     broken = re.findall(r"Invariant (\w+) is violated", result.stdout)
     if "TypeOK" in broken:
         raise RuntimeError(f"TypeOK broke, so the model itself is wrong; see {log}")
@@ -329,7 +349,7 @@ def tlc(java, jar, work, cfg, invariant):
 
 
 def tools(private):
-    """(java, jar): a JDK's java, and the pinned tla2tools.jar copied into the folder `private`.
+    """A JDK's java, once the folder `private` holds what TLC runs from: the pinned tla2tools.jar and the model.
     Java runs the bytes that were hashed, so the jar cannot change between the hash and the
     launch, and from a folder with no CommunityModules.jar, which the jar's manifest would load."""
     java_home = os.environ.get("JAVA_HOME")
@@ -339,24 +359,30 @@ def tools(private):
     if not java or not jar.is_file():
         fail(f"Set JAVA_HOME to a real JDK (not the macOS /usr/bin/java stub) and TLA2TOOLS_JAR to "
              f"tla2tools.jar v{TLA2TOOLS_VERSION} (default {DEFAULT_JAR}).")
-    java = str(Path(java).resolve())  # absolute: TLC runs in another folder
+    # Absolute: TLC runs in another folder. Not resolved: a launcher found through a link runs under its own name.
+    java = os.path.abspath(java)
     try:
-        if subprocess.run([java, "-version"], capture_output=True).returncode != 0:
+        if subprocess.run([java, "-version"], capture_output=True, env=JAVA_ENV,
+                          timeout=JAVA_VERSION_SECONDS).returncode != 0:
             fail(f"{java} does not run; install a JDK and set JAVA_HOME.")
         # O_NONBLOCK: a FIFO put in the jar's place must fail the regular-file test, not wait for a writer.
-        with os.fdopen(os.open(jar, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+        # Neither flag exists on every platform: Windows has no O_NONBLOCK, POSIX no O_BINARY.
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(jar, flags), "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 fail(f"{jar} is not a regular file.")
-            contents = stream.read(JAR_READ_LIMIT)  # a longer file cannot match the pinned digest
+            contents = stream.read(JAR_READ_LIMIT + 1)
+        if len(contents) > JAR_READ_LIMIT:
+            fail(f"{jar} is larger than {JAR_READ_LIMIT} bytes, so it is not tla2tools v{TLA2TOOLS_VERSION}.")
         digest = hashlib.sha256(contents).hexdigest()
         if digest != TLA2TOOLS_SHA256:
             fail(f"{jar} has sha256 {digest}; this check is pinned to tla2tools v{TLA2TOOLS_VERSION} "
                  f"({TLA2TOOLS_SHA256}).")
-        verified = private / "tla2tools.jar"
-        verified.write_bytes(contents)
-    except OSError as error:
-        fail(f"Cannot run Java, read the jar or copy it: {error}")
-    return java, verified
+        (private / JAR).write_bytes(contents)
+        shutil.copy(SPEC, private / SPEC.name)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        fail(f"Cannot run Java, read the jar, or copy the jar and the model: {error}")
+    return java
 
 
 def model_constants(facts, config):
@@ -373,24 +399,21 @@ def reachability_checks(constants):
     return cases
 
 
-def run_config(name, constants, java, jar, work, name_trace=True):
+def run_config(name, constants, java, private, work, name_trace=True):
     """Whether the rule breaks, or None if the model cannot reach a required case.
     A run where the rule holds also runs the reachability checks; a broken rule
     already has its trace. name_trace: print the trace file's path, which only
     helps when the caller keeps `work`."""
-    cfg = work / f"{name}-{RULE}.cfg"
-    write_cfg(cfg, constants, RULE)
-    broken, metrics = tlc(java, jar, work, cfg, RULE)
+    run = f"{name}-{RULE}"
+    broken, metrics = tlc(java, private, work, run, constants, RULE)
     if broken:
         print(f"  Export differs from validation ({metrics})."
-              + (f" Trace file: {cfg.with_suffix('.out')}" if name_trace else ""))
+              + (f" Trace file: {work / run}.out" if name_trace else ""))
         return True
     print(f"  Export matches validation ({metrics}).")
     cases = reachability_checks(constants)
     for invariant, case in cases.items():
-        cfg = work / f"{name}-{invariant}.cfg"
-        write_cfg(cfg, constants, invariant)
-        if not tlc(java, jar, work, cfg, invariant)[0]:
+        if not tlc(java, private, work, f"{name}-{invariant}", constants, invariant)[0]:
             print(f"  UNREACHABLE: The model cannot reach {case} ({invariant} holds).")
             return None
     print("  The model reaches every required case: " + "; ".join(cases.values()) + ".")
@@ -702,18 +725,19 @@ def seeded_replay(scratch, seed):
     return found != 1
 
 
-def prove(facts, java, jar, work, kept):
+def prove(facts, java, private, work, kept):
     """0 when the real code gives every known verdict and every seeded break
     is caught twice, 1 when one is not, 2 on UNREACHABLE. Caught twice: check.py
     reads changed facts that break the unchanged-folder run in TLC (or refuses
     the copy as OUT OF SYNC), and real Python exports the mismatched folder.
+    The seeded copies are Python this run executes, so they live in `private`, never in `work` (--out).
     kept: `work` outlives a pass, so the traces of the known breaks can be named."""
     print("\n[prove] Check that the current code gives the expected result in every case.")
     baseline = True
     for config in CONFIGS:
         print(f"[{config.name}] {config.meaning}")
         # A break that is not the known verdict fails the run, which keeps its trace.
-        broken = run_config(f"prove-{config.name}", model_constants(facts, config), java, jar, work,
+        broken = run_config(f"prove-{config.name}", model_constants(facts, config), java, private, work,
                             name_trace=kept or config.holds)
         if broken is None:
             return 2
@@ -724,7 +748,7 @@ def prove(facts, java, jar, work, kept):
     for number, seed in enumerate(SEEDS, 1):
         print(f"\n[prove] Seeded break {number} of {len(SEEDS)}: remove {seed.name} in a copy. "
               f"Try to export an unchanged run folder on the {seed.path} path.")
-        scratch = work / f"seeded-{number}"
+        scratch = private / f"seeded-{number}"
         seed_break(REPO, scratch, seed)
         try:
             seeded = read_facts(scratch)
@@ -736,7 +760,8 @@ def prove(facts, java, jar, work, kept):
             noticed = seeded != facts
             if noticed:
                 noticed = run_config(f"prove-seeded-{number}-{UNCHANGED_FOLDER.name}",
-                                     model_constants(seeded, UNCHANGED_FOLDER), java, jar, work, name_trace=kept)
+                                     model_constants(seeded, UNCHANGED_FOLDER), java, private, work,
+                                     name_trace=kept)
                 if noticed is None:
                     return 2
             else:
@@ -751,13 +776,13 @@ def prove(facts, java, jar, work, kept):
     return 0 if passed else 1
 
 
-def check_configs(facts, only, java, jar, work):
+def check_configs(facts, only, java, private, work):
     status = 0
     for config in CONFIGS:
         if only and config.name != only:
             continue
         print(f"\n[{config.name}] {config.meaning}")
-        broken = run_config(config.name, model_constants(facts, config), java, jar, work)
+        broken = run_config(config.name, model_constants(facts, config), java, private, work)
         if broken is None:
             return 2
         if broken:
@@ -779,8 +804,8 @@ def main():
     parser.add_argument("--allow-drift", action="store_true",
                         help="run after you confirm the model still matches the changed client code")
     parser.add_argument("--out", type=Path,
-                        help="keep TLC output and configs here (default: a temp folder, kept only "
-                             "when a run leaves a trace or an error to read)")
+                        help="keep TLC output and configs here, in place of any file or link of the same name "
+                             "(default: a temp folder, kept only when a run leaves a trace or an error to read)")
     args = parser.parse_args()
 
     try:
@@ -806,9 +831,11 @@ def main():
             to_stderr(f"ERROR: {error}")
             return 2
 
-    # The verified jar gets a folder of its own (mode 0o700), never --out, and goes when the run ends.
-    with tempfile.TemporaryDirectory(prefix="exported-evidence-matches-validated-run-jar-") as private:
-        java, jar = tools(Path(private))
+    # All that this run executes gets a folder of its own (mode 0o700), never --out: the verified jar, the
+    # model, TLC's configs and state files, the seeded copies. It goes when the run ends.
+    with tempfile.TemporaryDirectory(prefix="exported-evidence-matches-validated-run-private-") as private:
+        private = Path(private)
+        java = tools(private)
         try:
             if args.out is None:
                 work = Path(tempfile.mkdtemp(prefix="exported-evidence-matches-validated-run-"))
@@ -823,9 +850,8 @@ def main():
             fail(f"Cannot create the folder for TLC output: {error}")
         status = None  # still None in `finally` after Ctrl-C or an error this script does not expect
         try:
-            shutil.copy(SPEC, work / SPEC.name)
-            status = (prove(facts, java, jar, work, bool(args.out)) if args.prove
-                      else check_configs(facts, args.only, java, jar, work))
+            status = (prove(facts, java, private, work, bool(args.out)) if args.prove
+                      else check_configs(facts, args.only, java, private, work))
         except (OutOfSync, SyntaxError) as error:  # a seed did not apply
             to_stderr(f"OUT OF SYNC: {error}")
             status = 2
