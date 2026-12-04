@@ -1,6 +1,6 @@
 ---
 name: exported-evidence-matches-validated-run
-description: Check that exported run evidence matches what validation checked, even when another process replaces the run files during export. Use after changing `bundle` or `attach` in client/local_evidence.py, or `validate_record`, `_record`, `check_recorded_calls` or `recorded_events` in client/local_check.py.
+description: Check that exported run evidence matches what validation checked, even when another process replaces the run files during export or the record is a link. Use after changing `bundle`, `_read_and_validate_once`, `_read_export_events` or `attach` in client/local_evidence.py, or `_check_record_metadata`, `_record`, `_check_calls`, `check_recorded_calls` or `recorded_events` in client/local_check.py.
 ---
 
 # Check that exported run evidence matches what validation checked
@@ -9,77 +9,118 @@ The evidence that `remote submit` uploads must come from the exact versions of `
 
 If the export uses different versions, funding can be granted on evidence that misstates the run. The upload can contain a different number of model exchanges or a different runtime revision without the client detecting the change.
 
-The check is a TLA+ model (`ExportedEvidenceMatchesValidatedRun.tla`) checked with TLC by `check.py`, plus a run of the real `bundle` (`--repro`). TLA+ fits because the question is whether a write to the run folder can land between two reads, and TLC tries every order in a small model.
+The check is a TLA+ model (`ExportedEvidenceMatchesValidatedRun.tla`) checked with TLC by `check.py`, plus runs of the real `bundle` (`--repro`). TLA+ fits because the question is whether a write to the run folder can land between two reads, and TLC tries every order in a small model.
 
 ## When to run the check
 
-Run this check when you change the covered code, add another read of `record.json` or `usage/events.jsonl` for export, or change what `validate_record` returns. `check.py` stops with `DRIFT` when a covered file differs from the sync commit.
+Run this check when you change the covered code, add another read of `record.json` or `usage/events.jsonl` for export, or change which path `bundle` takes. `check.py` stops with `DRIFT` when a covered file differs from its pinned SHA-256.
 
 ## Run the check
 
 Needs Python 3.12 and, except for `--facts` and `--repro`, a JDK and `tla2tools.jar` v1.7.4 (sha256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, the same pin as the pstack statechart skill; `check.py` refuses any other jar). Java comes from `JAVA_HOME`, then `/opt/homebrew/opt/openjdk`, then `PATH`; the jar from `TLA2TOOLS_JAR`, then `~/.local/share/tlaplus/tla2tools-1.7.4.jar`. From the repository root:
 
 ```sh
-python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py --facts   # code facts and drift only, no Java
-python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py --repro   # the real bundle with files replaced after validation, no Java
+python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py --facts   # code facts, paths and drift only, no Java
+python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py --repro   # the real bundle on five run folders, no Java
 python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py           # every configuration
-python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py --prove   # baseline, then a seeded break that TLC and real Python must both catch
+python3.12 .agents/skills/exported-evidence-matches-validated-run/check.py --prove   # baseline, then four seeded breaks that the check and real Python must both catch
 ```
 
-Exit 0: the rule holds. Exit 1: the rule breaks (the report names the configuration and the TLC trace file), or `--repro` shows the real `bundle` exporting files readiness never validated. Exit 2: setup error, `DRIFT`, code the script no longer recognizes (`OUT OF SYNC`), a `--repro` control run that fails (`ERROR`), or a model that cannot reach the states its rule is about (`VACUOUS`). TLC output goes to `--out DIR`, or to a temp folder that is kept, and named in the last line, only when the run leaves a trace or an error to read; `--repro` works in a temp folder; nothing is written to the checkout. It is not part of `make check`.
+Exit 0: the rule holds. Exit 1: the rule breaks (the report names the configuration and the TLC trace file), or `--repro` shows the real `bundle` exporting files that validation never read. Exit 2: setup error, `DRIFT`, code the script no longer recognizes (`OUT OF SYNC`), a `--repro` fixture that no longer drives the code (`ERROR`), or a model that cannot reach the states its rule is about (`VACUOUS`). TLC output goes to `--out DIR`, or to a temp folder that is kept, and named in the last line, only when the run leaves a trace or an error to read; `--repro` works in temp folders; nothing is written to the checkout. It is not part of `make check`.
+
+## The three paths through `bundle`
+
+Every path starts the same way: `_check_record_metadata` reads `record.json` once (`local_evidence.py:114`, `local_check.py:95`). The run folder, not the caller, then picks one path.
+
+| Path | Taken when | Reads after validation |
+| --- | --- | --- |
+| default | The transcript is UTF-8 text beside the record. CRLF line ends stay here | None. `_read_and_validate_once` reads `usage/events.jsonl` once, checks the count, and returns those events (`local_evidence.py:58-95`, `:107-110`) |
+| binary fallback | The locale's text encoding is not UTF-8 (Python 3.12 on Windows without UTF-8 mode, for one), or the text has a bare carriage return or a line of exactly 192 MiB (`:59`, `:64-65`) | `usage/events.jsonl`, a second time (`:103-104`) |
+| separate export | `record.json` is a link to a file in another folder, or the record itself has a `record_path` that names another record (`:117-118`) | `record.json` and `usage/events.jsonl`, both a second time (`:120-122`) |
+
+A bare carriage return selects the binary fallback but never uploads: the text reread splits the line at it, and `json.loads` raises.
 
 ## How the check reads the code
 
-`check.py` reads four facts from the code and passes them to the model, so a code change changes the model without a hand edit. Each fact is read only from the exact code shapes in this table; any other shape stops the run with `OUT OF SYNC` instead of guessing.
+`check.py` reads four facts from the code and passes them to the model. Each fact is read only from the exact code shape in this table; any other shape stops the run with `OUT OF SYNC` instead of guessing.
 
 | Fact | Where | Today |
 | --- | --- | --- |
-| `BundleValidatesFirst`: `bundle` starts with `check = validate_record(Path(path), body)`. FALSE when `bundle` never calls it | `client/local_evidence.py:19` | TRUE |
-| `CheckComparesCount`: readiness raises when the retained exchanges differ from `usage.model_requests`. FALSE when nothing reads `len(calls)` | `check_recorded_calls`, `client/local_check.py:80-82` | TRUE |
-| `BundleRereadsRecord`: `bundle` reopens `record.json` by path with `_record(Path(check['record_path']))` and takes `runtime_revision` from that `record`. FALSE only when `bundle` never calls `_record` and `runtime_revision` reads `check['...']`, a value `validate_record` returned | `client/local_evidence.py:20`, `:47` | TRUE |
-| `BundleRereadsTranscript`: `bundle`'s only `with` block reopens `record_path.parent / 'usage/events.jsonl'` and fills the exported `events`. FALSE only when `bundle` has no `with` block and the document's `events` is exactly `check['...']` | `client/local_evidence.py:23-44`, `:48` | TRUE |
+| `CheckComparesCount`: `_check_calls` raises when the validated exchanges differ from `usage.model_requests`. FALSE when nothing there reads `len(calls)` | `client/local_check.py:83-84` | TRUE |
+| `BinaryFallbackRereadsTranscript`: the `if binary_readiness:` block calls `check_recorded_calls`, then `_read_export_events(record_path, run_id)`, and returns the reread events | `client/local_evidence.py:102-106` | TRUE |
+| `SeparateExportRereadsRecord`: the `if separate_export:` block runs `export_path, record = _record(record_path)`, and the document takes `runtime_revision` from that `record` | `client/local_evidence.py:121`, `:127` | TRUE |
+| `SeparateExportRereadsTranscript`: the same block runs `_read_export_events(export_path, check['run_id'])` and the document exports those events | `client/local_evidence.py:122`, `:134` | TRUE |
 
-A reread fact never reads FALSE because a read went missing: a read moved into a helper matches neither shape and is `OUT OF SYNC`. So is a FALSE reread fact in a `bundle` that does not call `validate_record` first (the `ASSUME` in the model), and a `**` entry in the document, which could replace any field. It also stops with `OUT OF SYNC` if a step the model takes as given is gone: `validate_record` reads `record.json` once and then checks the transcript beside it (`local_check.py:87`, `:128`) and returns the path it read (`:132`); `recorded_events` reads only this run's events from `usage/events.jsonl` beside that record (`:55-63`); `bundle` keeps only `check['run_id']` events (`local_evidence.py:28`), builds one document from literal keys with `run_id` and `models` from `check` (`:45-48`), checks the exported events only with `validate_exchanges` (`:49-50`) and reads no request count; `attach` passes the document `bundle` returns to `digest` (`:73-74`).
+The three reread facts have one known shape each, the code as it is today. A fix gives them a new shape, which reads as `OUT OF SYNC` until `read_facts` learns it.
 
-Not read by `check.py`, so confirm it by hand when `attach` changes: the upload itself (`:85`, `solver_fetch(..., document=document)`) sends that same document, unchanged since `digest(document)`.
+`check.py` also stops with `OUT OF SYNC` if a step the model takes as given is gone:
+
+- `_check_record_metadata` reads `record.json` once and returns that record and its path (`local_check.py:95`, `:143`).
+- `recorded_events` reads only this run's events from `usage/events.jsonl` beside that record (`:54`, `:61`), and `check_recorded_calls` passes them to `_check_calls` (`:90`).
+- The default path opens `usage/events.jsonl` once, keeps only this run's events, runs `_check_calls` on them and returns them (`local_evidence.py:58`, `:75`, `:107`, `:110`).
+- `_read_export_events` reads only this run's events from `usage/events.jsonl` beside the path it is given (`:39`, `:44`).
+- `bundle` builds one document from literal keys, with `run_id` and `models` from `check` (`:125-128`).
+- No path compares the request count again after a reread: the reread events get only `validate_exchanges` (`:105`, `:129-130`).
+- `attach` uploads the document `bundle` returns, under the SHA-256 of that document (`:155-158`, `:170`).
+
+`--facts` also prints, in plain words, what each path does after validation.
 
 ### What the export must match
 
-- `ExportMatchesCheckedFiles`: when evidence is uploaded, `validate_record` passed, the exported events and runtime revision come from the same generation of `usage/events.jsonl` and `record.json` that it read, and the exported exchange count equals the request count it accepted.
+- `ExportMatchesCheckedFiles`: when evidence is uploaded, the count check passed, the exported events and runtime revision come from the same generation of `usage/events.jsonl` and `record.json` that validation read, and the exported exchange count equals the request count it accepted.
 
 ### Which conditions the check covers
 
-- `concurrent-update`: the code facts as read; another process may replace `record.json` or `usage/events.jsonl` while `bundle` runs. At the sync commit the rule breaks (the finding below).
-- `scoped`: the same code, assuming nothing writes the run folder while `bundle` runs. This is an assumption, not a fix. A pass says readiness and export agree on a still folder, including one an interrupted writer left mixed.
-- `fix`: the proposed fix below, with writers allowed.
+- `concurrent-update`: the code facts as read; another process may replace `record.json` or `usage/events.jsonl` while `bundle` runs. With the pinned files the rule breaks (the first finding below).
+- `linked-record`: nothing writes the run folder, but on the separate export `record.json` is a link to, or names, a record in another folder. With the pinned files the rule breaks (the second finding below).
+- `default-path`: writers allowed, and only the default path. With the pinned files the rule holds: the default path reads each file once.
+- `scoped`: the same code, assuming nothing writes the run folder while `bundle` runs and the files sit in one folder. This is an assumption, not a fix. A pass says readiness and export agree on a still folder, including one an interrupted writer left mixed.
+- `fix`: the proposed fix below, with writers and links allowed.
 
-Every configuration whose rule holds (today `scoped` and `fix`) also confirms, with reach guards, that the model still reaches an upload and a readiness rejection of a folder whose transcript does not match its request count; one that allows writers also reaches an upload after a writer replaced a file that validation had read. If it cannot, the run stops with `VACUOUS`. A broken rule is reported with its trace and needs no reach guard.
+Every configuration whose rule holds (today `default-path`, `scoped` and `fix`) also confirms, with reach guards, that the model still reaches an upload on each of its paths and a readiness rejection of a folder whose transcript does not match its request count; one that allows writers also reaches an upload after a writer replaced a file that validation had read. If it cannot, the run stops with `VACUOUS`. A broken rule is reported with its trace and needs no reach guard.
 
 A recognizer only reads the shapes it knows. When `DRIFT` stops a run, reading the change against the model is the real check; `--allow-drift` says you did.
 
-## Replacing files after validation can change the export
+## Two fallback paths can still export files validation never read
 
-The shortest trace for `ExportMatchesCheckedFiles` starts with matching files.
+The default path used to reread both files. It now reads each file once, so a write during export can no longer change what it uploads (`default-path` holds, and `--repro` case 1 exports the validated files). The two other paths kept the rereads.
 
-1. The run folder holds `record.json` generation 1 (`usage.model_requests` 1) and `usage/events.jsonl` generation 1 (one complete exchange).
-2. `attach` calls `bundle`, which calls `validate_record`. It reads `record.json` generation 1 (`local_check.py:87`).
-3. `check_recorded_calls` reads `usage/events.jsonl` generation 1: one exchange for one request, so readiness passes (`:128`, `:80-82`).
-4. `bundle` reopens `record.json` by path and gets generation 1 (`local_evidence.py:20`).
+### Replacing files after validation changes the export
+
+The shortest trace for `concurrent-update` is on the binary fallback and starts with matching files.
+
+1. The run folder holds `record.json` generation 1 (`usage.model_requests` 1) and `usage/events.jsonl` generation 1 (one complete exchange). The locale's text encoding is not UTF-8.
+2. `attach` calls `bundle`, which reads `record.json` generation 1 (`local_evidence.py:114`, `local_check.py:95`).
+3. `check_recorded_calls` reads `usage/events.jsonl` generation 1 as bytes: one exchange for one request, so the count check passes (`local_evidence.py:103`, `local_check.py:83-84`).
+4. `bundle` keeps the record it read.
 5. Another process replaces `usage/events.jsonl` with generation 2 (two exchanges for the same `run_id`).
-6. `bundle` reopens `usage/events.jsonl` by path and keeps generation 2's two exchanges (`:23-44`).
-7. `validate_exchanges` accepts them, because it checks only their shape (`:49-50`), and `attach` uploads the document (`:73-100`). The rule breaks.
+6. `_read_export_events` opens `usage/events.jsonl` again and keeps generation 2's two exchanges (`local_evidence.py:104`, `:39`).
+7. `validate_exchanges` accepts them, because it checks only their shape (`:105`), and `attach` uploads the document (`:155-170`). The rule breaks: two exchanges are uploaded for a record that counts one request.
 
-A write anywhere between steps 3 and 6 does the same: replacing `record.json` before step 4 exports generation 2's runtime revision, and replacing both files exports a whole coherent generation 2.
+The separate export has the same gap for both files. A write between `check_recorded_calls` (`:120`) and the rereads (`:121-122`) exports generation 2's runtime revision, its transcript, or both.
 
-`--repro` replays this on the real `bundle`: it writes generation 1 to a temp folder, wraps `validate_record` so that generation 2 is put in place (temp file and rename) the moment it returns, and reads what `bundle` exported. The first case replaces nothing and is the control: `bundle` must call `validate_record` once and export generation 1. If it refuses or exports anything else, the fixture no longer matches the code and the run stops with `ERROR` (exit 2) instead of reporting a result. At the sync commit:
+### A linked record exports another folder's files with no writer at all
 
-- With the original files, the export contains one exchange and uses the first runtime revision.
-- With both files replaced, the export contains two exchanges and uses the second runtime revision.
-- With only the transcript replaced, the export contains two exchanges and uses the first runtime revision.
+The separate export rereads by following the link or the name, so it can read files that validation never opened.
 
-In the last case `bundle` uploads a record and transcript pairing that readiness itself rejects.
+- `record.json` is a link into another folder: validation reads the transcript beside the link (`:120`). The export reads the transcript beside the link's target (`:121-122`). `tests/test_local_evidence.py` (`test_export_resolves_record_link_before_selecting_log`) expects this.
+- The record names another record: validation checks the record it was given. The export follows `record_path` to the other record and takes its runtime revision and the transcript beside it (`local_check.py:37-44`).
 
-In the `fix` configuration, `validate_record` returns the record and the events it validated. `check_recorded_calls` already reads those events through `recorded_events`. `bundle` builds the document from the returned values without reopening the files. When both files change together, their counts can still agree, so an export-time count check would miss the replacement.
+### What `--repro` shows on the real code
+
+`--repro` runs the real `bundle` on temp run folders. It wraps the count check so that it can note what validation read and put replacement files in place (temp file and rename) the moment the check passes. A case that replaces files first runs untouched and must export generation 1; `bundle` must also validate once, on the path the case names. If not, the fixture no longer matches the code and the run stops with `ERROR` (exit 2). With the pinned files:
+
+| Case | Validation read | Export holds |
+| --- | --- | --- |
+| 1. Default path, both files replaced right after the count check | 1 request, 1 exchange, revision 1 | 1 exchange, revision 1 (matches) |
+| 2. Binary fallback, transcript replaced after validation | 1 request, 1 exchange, revision 1 | 2 exchanges, revision 1 |
+| 3. Separate export through a link, both files replaced after validation | 1 request, 1 exchange, revision 1 | 2 exchanges, revision 2 |
+| 4. Separate export, `record.json` links into another folder, nothing replaced | 1 request, 1 exchange, revision 1 | 2 exchanges, revision 1 |
+| 5. Separate export, the record names another record, nothing replaced | 1 request, 1 exchange, revision 1 | 2 exchanges, revision 2 |
+
+Case 2 stands in for a non-UTF-8 locale by opening text files as Latin-1, the same way `tests/test_local_evidence.py` does. In cases 2 and 4 `bundle` uploads a record and transcript pairing that readiness itself rejects.
+
+In the `fix` configuration every path exports the record and the events that validation read, and nothing is opened a second time. When both files change together, their counts can still agree, so an export-time count check would miss the replacement.
 
 ## Read the result
 
@@ -92,19 +133,42 @@ Read each TLC trace with the pstack `/statechart` skill: it gives the shortest p
 
 1. `check.py` stops with `DRIFT`. Read the changed code. Map each changed step to the model action that cites it.
 2. If a code fact changed meaning, update `read_facts` in `check.py`, and keep each fact tied to exact shapes in the code. If `check.py` says `OUT OF SYNC`, a step the model relies on moved or is gone: change the model, not the check.
-3. Run `check.py --allow-drift` and `check.py --prove --allow-drift`. `--prove` passes only if every configuration gives its known verdict on the real code (`concurrent-update` breaks; `scoped` and `fix` hold with every reach guard reached), `--repro` reproduces the finding, and the seeded break is caught twice. The seed is a scratch copy of `local_check.py` with the count check (`if len(calls) != usage['model_requests']`) deleted from `check_recorded_calls`, which is still runnable Python. TLC must break the `scoped` run on the facts read from that copy. Real Python must agree on the folder TLC's trace starts from, a still folder with `record.json` generation 1 and `usage/events.jsonl` generation 2: the real `bundle` refuses it, and the same `bundle` calling the scratch copy's `validate_record` exports 2 exchanges for 1 recorded request. When the fix lands, the reread facts read FALSE if the fix has the shapes in the table (if not, `OUT OF SYNC`: teach `read_facts` the new shape), `concurrent-update` holds with its reach guards, `--repro` stops reproducing, and `--prove` reports that the baseline changed: set `CONCURRENT` to hold in `check.py` and move the finding here to history. The seed breaks `scoped` before and after the fix. If `check_recorded_calls` no longer has that count check, `--prove` stops with `OUT OF SYNC`: change `seed_break` to remove the readiness step in the new shape.
-4. Move the sync commit forward only after you confirm that the model describes the code at the new commit. Update the line numbers here and in `ExportedEvidenceMatchesValidatedRun.tla`.
+3. Run `check.py --allow-drift` and `check.py --prove --allow-drift`. `--prove` passes only if every configuration gives its known verdict on the real code, every `--repro` case gives its known result, and each seeded break is caught twice.
+4. Move the pins forward only after you confirm that the model describes the new code: put each covered file's new SHA-256 (`shasum -a 256 FILE`) in `COVERED_FILES` in `check.py` and in the table below. Update the line numbers here and in `ExportedEvidenceMatchesValidatedRun.tla`.
+
+The pins are SHA-256 digests of file contents, not a commit, so they still match after a squash merge or a rebase.
+
+### The seeded breaks
+
+Each seed deletes one readiness step from a scratch copy of the covered files, which is still runnable Python. Then two things must happen.
+
+- `check.py` must notice. Either it reads changed facts from the copy and TLC breaks the `scoped` run on them, or it refuses the copy as `OUT OF SYNC`. Reading the same facts as the real code is a miss.
+- Real Python must agree, on a still folder with `record.json` generation 1 and `usage/events.jsonl` generation 2: the real `bundle` refuses it, and the copy's `bundle` exports 2 exchanges for 1 recorded request.
+
+| Seed | Step deleted from the copy | How `check.py` notices | Replayed on |
+| --- | --- | --- | --- |
+| 1 | The count check in `_check_calls` (`if len(calls) != data['usage']['model_requests']`) | `CheckComparesCount` reads FALSE and TLC breaks `scoped` | default path |
+| 2 | `_check_calls(data, events, models)` on the default path | `OUT OF SYNC` | default path |
+| 3 | `check_recorded_calls(record_path, data, models)` in the binary fallback | `OUT OF SYNC` | binary fallback |
+| 4 | `check_recorded_calls(record_path, data, check['models'])` in the separate export | `OUT OF SYNC` | separate export through a link |
+
+If a seeded step is no longer in the code, `--prove` stops with `OUT OF SYNC`: change that seed in `SEEDS` to remove the step in its new shape.
+
+### When the fix lands
+
+The reread facts stop matching their known shape and `check.py` says `OUT OF SYNC`. Teach `read_facts` the fixed shape and let it read those facts as FALSE. Then `concurrent-update` and `linked-record` hold with their reach guards, `--repro` stops reproducing, and `--prove` reports that the baseline changed: set `CONCURRENT` and `LINKED` to hold and each `Case` to match in `check.py`, and move the findings here to history. Seed 1 breaks `scoped` before and after the fix.
 
 ## Code and cases covered
 
-| Repo | Sync commit | Covered |
+| File in openrsi-space | Pinned SHA-256 | Covered |
 | --- | --- | --- |
-| openrsi-space | `3860f0b194afcce7d3c3455cfddfdc222bf7ab7b` | `client/local_evidence.py` `bundle`, `attach` (calls `bundle`, uploads `digest(document)`); `client/local_check.py` `validate_record`, `_record`, `check_recorded_calls`, `recorded_events` |
+| `src/openrsi_space/client/local_evidence.py` | `df957fd14336059a7d6d9f2fe6a395dfd9e497bf9d2087de54df138066bb25a1` | `bundle`, `_read_and_validate_once`, `_read_export_events`, `attach` (calls `bundle`, uploads the document under its SHA-256) |
+| `src/openrsi_space/client/local_check.py` | `087372cc26640c40082f797a97d98ecdaa2d6d6d7e1d7b730be9842cabc9bdb9` | `_check_record_metadata`, `_record`, `_check_calls`, `check_recorded_calls`, `recorded_events` |
 
-Bounds: 2 generations of each file, any starting mix of them, one `bundle` call, each file replaced at most once while it runs.
+Bounds: 2 generations of each file, any starting mix of them, one `bundle` call on any one of the three paths, each file replaced at most once while it runs.
 
-Assumptions: a read sees a file before or after a write, never a mix (writers replace a file whole, as `write_json` does at `common.py:57-61`; a torn line makes `json.loads` raise, which stops `bundle`); `run.json` is not replaced (the model folds its read into reading `record.json`); every generation shares the run's `run_id`, models, source, problem and budget cap, so the readiness checks other than the count pass for each.
+Assumptions: a read sees a file before or after a write, never a mix (writers replace a file whole, as `write_json` does at `common.py:59-63`; a torn line makes `json.loads` raise, which stops `bundle`); `run.json` is not replaced (the model folds its read into reading `record.json`); every generation shares the run's `run_id`, models, source, problem and budget cap, so the readiness checks other than the count pass for each; in `linked-record` the other folder's files can hold any generation.
 
-Left out: who rewrites a run folder after the run ended and how often (the model says what happens if anything does); generations with equal request counts but different bytes (readiness accepts such a mix, and the model treats whatever it read as the validated generation); the earlier readiness check in `check_submission` and `attach`'s reuse of evidence already uploaded (`pending_request`, `local_check['local_evidence']`), which upload nothing new; the 192 MiB and 6000-event limits, which only refuse; server-side screening of the uploaded evidence. A pass covers this model at these bounds, not the whole client.
+Left out: who rewrites a run folder after the run ended and how often (the model says what happens if anything does); generations with equal request counts but different bytes (readiness accepts such a mix, and the model treats whatever it read as the validated generation); the text of the events (on a non-UTF-8 locale the binary fallback validates the bytes as UTF-8 and exports them decoded with the locale's encoding, so non-ASCII text can differ with no writer at all; seen by hand with Latin-1, not checked here); the earlier readiness check in `check_submission` and `attach`'s reuse of evidence already uploaded (`pending_request`, `local_check['local_evidence']`), which upload nothing new; the 192 MiB and 6000-event limits, which only refuse; server-side screening of the uploaded evidence. A pass covers this model at these bounds, not the whole client.
 
-Tool: TLC v1.7.4, one worker, run on OpenJDK 27 at the sync commit. `concurrent-update` breaks after 38 distinct states with a 7-state trace; `scoped` explores 18 distinct states (depth 6) and `fix` 33 (depth 8); the seeded `scoped` run breaks after 22 distinct states with a 6-state trace. The whole run and `--prove` each take about 6 seconds on a 10-core Mac. The finding was read with `/statechart`, pointed at the installed JDK and jar, and replayed on the real code with `--repro`.
+Tool: TLC v1.7.4, one worker, run on OpenJDK 27 with the pinned files. `concurrent-update` breaks after 100 distinct states with a 7-state trace and `linked-record` after 62 with a 6-state trace; `default-path` explores 33 distinct states (depth 8), `scoped` 54 (depth 6) and `fix` 99 (depth 8); the seeded `scoped` run breaks after 62 distinct states with a 6-state trace. The whole run and `--prove` each take about 11 seconds on a 10-core Mac. The findings were read from the TLC traces and replayed on the real code with `--repro`.
