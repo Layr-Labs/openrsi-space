@@ -24,10 +24,11 @@ MAX_TOKEN_BYTES = 8192
 PROVIDER_ENV = {"openai": "TESTBED_OPENAI_API_KEY", "anthropic": "TESTBED_ANTHROPIC_API_KEY",
                 "openrouter": "TESTBED_OPENROUTER_API_KEY",
                 "google": "TESTBED_GEMINI_API_KEY", "xai": "TESTBED_XAI_API_KEY"}
+LOCAL_ONLY_ENV = {"amazon-bedrock-claude": "TESTBED_AWS_BEARER_TOKEN_BEDROCK"}
 LOCAL_PLAN_KEYS = {"minimax-subscription": "TESTBED_MINIMAX_CODING_PLAN_KEY"}
 LOCAL_SESSION_ENV = {"claude-subscription": "TESTBED_CLAUDE_ACCESS_TOKEN",
                      "grok-subscription": "TESTBED_GROK_SUBSCRIPTION_TOKEN"}
-PROVIDERS = frozenset(PROVIDER_ENV) | LOCAL_PLAN_KEYS.keys() | LOCAL_SESSION_ENV.keys() | {"openai-chatgpt", "google-vertex"}
+PROVIDERS = frozenset(PROVIDER_ENV) | LOCAL_ONLY_ENV.keys() | LOCAL_PLAN_KEYS.keys() | LOCAL_SESSION_ENV.keys() | {"openai-chatgpt", "google-vertex"}
 SUBSCRIPTION_PROVIDERS = frozenset(LOCAL_SESSION_ENV) | LOCAL_PLAN_KEYS.keys() | {"openai-chatgpt"}
 # Read historical configurations without re-enabling their credentials or execution.
 RETIRED_PROVIDERS = frozenset({"kimi-code", "moonshot", "grok-subscription", "minimax-subscription"})
@@ -40,6 +41,8 @@ def require_active_models(models):
 def require_remote_models(models):
     """Subscription credentials are local-only, never a remote handoff."""
     require_active_models(models)
+    if any(model['provider'] in LOCAL_ONLY_ENV for model in models):
+        raise OpenRSIError('Bedrock credentials are local-only. Use platform-funded OpenRouter for remote verification.')
     if any(model['provider'] == 'google-vertex' for model in models):
         raise OpenRSIError('Vertex OAuth credentials are local-only. Use platform-funded OpenRouter for remote verification.')
     if any(model['provider'] in SUBSCRIPTION_PROVIDERS for model in models):
@@ -238,6 +241,8 @@ def provider_environment(provider, value):
         return {LOCAL_PLAN_KEYS[provider]: value}
     if provider in PROVIDER_ENV:
         return {PROVIDER_ENV[provider]: value}
+    if provider in LOCAL_ONLY_ENV:
+        return {LOCAL_ONLY_ENV[provider]: value}
     return {}
 
 

@@ -57,6 +57,27 @@ duration-priced cache writes so the runtime receives the required usage buckets.
 These entries require an updated client and evaluator registry; preparation checks
 the evaluator's advertised mappings before local model usage.
 
+### Claude on Bedrock
+
+Use `--provider amazon-bedrock-claude --model us.anthropic.claude-opus-5-5`
+with a Dungeness checkout that advertises `amazon-bedrock-claude`.
+Pass a Bedrock API key or host-generated short-term token through
+`--provider-token-env AWS_BEARER_TOKEN_BEDROCK`. The manager stages it privately
+for the gateway. AWS credentials are local-only; remote verification uses the
+funded OpenRouter route.
+
+The route uses native Anthropic Messages, including streaming and tool history.
+Opus 5/5.5, Sonnet/Haiku 5.5 and Fable 5/5.1/5.2 use the same reference catalog as
+the other Claude routes. AWS determines account and regional availability.
+
+Evidence matching derives Bedrock's documented regional profile prefixes from
+the known Claude model IDs. For example, both `us.anthropic.claude-opus-5-5`
+and `global.anthropic.claude-opus-5-5` identify `anthropic/claude-opus-5.5`.
+Model versions and reasoning effort must still match. A custom model ARN or an
+unknown endpoint cannot declare itself equivalent.
+This identity rule does not route network traffic. The Dungeness registry
+separately pins the endpoint and protocol; the verifier advertises which aliases
+it accepts. An older verifier remains unsupported until its policy is updated.
 
 Eigen Labs supplies and pays for remote OpenRouter access. Submit with
 `--platform-funded` and the exact supported remote model; do not upload a personal
