@@ -31,7 +31,10 @@ def check(models, pricing):
         equivalences = policy['local_evidence_models']['equivalences']
         if not isinstance(equivalences, list):
             raise ValueError
-        if policy.get('enabled') is not True or 'openrouter' not in policy.get('providers', []):
+        providers = policy.get('providers', [])
+        if not isinstance(providers, list) or any(not isinstance(provider, str) for provider in providers):
+            raise ValueError
+        if policy.get('enabled') is not True or 'openrouter' not in providers:
             raise OpenRSIError('Remote funding is unavailable. Retry later, or use --local-only '
                                'to test without checking remote eligibility.')
         for local, remote in zip(models, remotes):
