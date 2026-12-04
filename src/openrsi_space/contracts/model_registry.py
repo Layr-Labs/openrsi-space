@@ -4,9 +4,10 @@ Canonical IDs use the existing OpenRouter spelling to preserve stored bindings.
 This registry does not grant provider access or translate API protocols.
 """
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import re
 
-REGISTRY_VERSION = 'openrsi-model-registry-20261204'
+REGISTRY_VERSION = 'openrsi-model-registry-20261204-claude-bedrock'
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,30 @@ MODELS = (
     Model('minimax/minimax-m3', (('minimax-subscription', 'MiniMax-M3'),)),
     Model('minimax/minimax-m3.1-flash', (('minimax-subscription', 'MiniMax-M3.1-Flash'),)),
 )
+# Model identity and AWS routing scope are separate. Derive the documented
+# Bedrock spellings from each known, pinned Claude ID instead of maintaining a
+# special equivalence for every model/profile pair. This does not promise that
+# AWS offers every profile in an account or region, or enable a new endpoint.
+# https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions
+BEDROCK_CLAUDE_ROUTES = ('amazon-bedrock-runtime', 'amazon-bedrock-claude')
+BEDROCK_PROFILE_PREFIXES = ('', 'global.', 'us.', 'eu.', 'jp.', 'au.')
+
+
+def _bedrock_aliases(model):
+    names = []
+    for provider, name in model.local_routes:
+        match = re.fullmatch(r'claude-[a-z]+-([0-9]+)(?:-[0-9]+)?', name)
+        # Earlier generations have legacy date/version suffix rules. Do not
+        # infer those aliases, or invent models absent from this catalog.
+        if provider == 'anthropic' and match and int(match[1]) >= 5:
+            names.append(name)
+    return tuple((provider, prefix + 'anthropic.' + name)
+                 for name in names for provider in BEDROCK_CLAUDE_ROUTES
+                 for prefix in BEDROCK_PROFILE_PREFIXES)
+
+
+MODELS = tuple(replace(model, local_routes=(*model.local_routes, *_bedrock_aliases(model)))
+               for model in MODELS)
 BY_ROUTE = {route: model for model in MODELS
             for route in (('openrouter', model.canonical_id), *model.local_routes)}
 

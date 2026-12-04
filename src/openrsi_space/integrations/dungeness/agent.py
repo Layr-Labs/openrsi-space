@@ -28,7 +28,7 @@ def model_profile(source: Path, requested: str, provider="openai", pricing=None)
     return {"provider": provider, "upstream_id": matches[0]["upstream_id"],
             "request_model": requested, "api": ("google-genai" if provider in {"google", "google-vertex"}
                 else "openai-responses" if provider == "xai"
-                else "anthropic-messages" if provider in {"anthropic", "claude-subscription"}
+                else "anthropic-messages" if provider in {"anthropic", "claude-subscription", "amazon-bedrock-claude"}
                 else "openai-responses" if provider == "openai-chatgpt"
                 else "openai-completions"),
             "name_format": "request"}
