@@ -25,6 +25,26 @@ def timestamp(value):
         return 0
 
 
+def _link_remotes(runs, remotes):
+    locals_by_digest, harnesses_by_digest = {}, {}
+    for local in runs:
+        digest = local['source_digest']
+        if digest:
+            locals_by_digest.setdefault(digest, {}).setdefault(local['id'], local)
+            if local['harness_id']:
+                harnesses_by_digest.setdefault(digest, set()).add(local['harness_id'])
+    for run, check in remotes:
+        digest = run['source_digest']
+        run_id = check.get('run_id')
+        matches = locals_by_digest.get(digest)
+        linked = matches.get(run_id) if matches and isinstance(run_id, str) else None
+        ids = harnesses_by_digest.get(digest)
+        run['harness_id'] = linked['harness_id'] if linked else next(iter(ids)) if ids and len(ids) == 1 else None
+        if linked:
+            run['linked_local_run'] = linked['id']
+        runs.append(run)
+
+
 def catalog(state):
     """Never contact every run's evaluator merely to display a collection."""
     runs, remotes, omitted = [], [], 0
@@ -62,15 +82,7 @@ def catalog(state):
                 remotes.append((run, mapping(data.get('local_check'))))
         except (OSError, ValueError, TypeError):
             omitted += 1
-    for run, check in remotes:
-        matches = [local for local in runs if local['kind'] == 'local'
-                   and run['source_digest'] and local['source_digest'] == run['source_digest']]
-        linked = next((local for local in matches if local['id'] == check.get('run_id')), None)
-        ids = {local['harness_id'] for local in matches if local.get('harness_id')}
-        run['harness_id'] = linked.get('harness_id') if linked else next(iter(ids)) if len(ids) == 1 else None
-        if linked:
-            run['linked_local_run'] = linked['id']
-        runs.append(run)
+    _link_remotes(runs, remotes)
     groups = {}
     for run in runs:
         identity = run.get('harness_id')

@@ -47,7 +47,6 @@ def _record(path, *, with_metadata=False):
     return (path, document, metadata) if with_metadata else (path, document)
 
 
-
 def recorded_events(path, run_id):
     events, size = [], 0
     # The export and server have the same finite envelope limits.
@@ -71,18 +70,27 @@ def recorded_events(path, run_id):
     return events
 
 
-def check_recorded_calls(path, data, models):
+def _check_usage(data):
     usage = data['usage']
     if type(usage.get('model_requests')) is not int or usage['model_requests'] < 1:
         raise ValueError('no model requests were accounted; inspect the local diagnostics')
     if usage.get('model_accounting_state') != 'settled':
         raise ValueError('model accounting is incomplete; unknown usage is not zero')
-    calls = validate_exchanges(recorded_events(path, data['run_id']), models)
-    if len(calls) != usage['model_requests']:
+
+
+def _check_calls(data, events, models):
+    calls = validate_exchanges(events, models)
+    if len(calls) != data['usage']['model_requests']:
         raise ValueError('retained exchanges do not match the recorded model-request count')
     return calls
 
-def validate_record(path, body):
+
+def check_recorded_calls(path, data, models):
+    _check_usage(data)
+    return _check_calls(data, recorded_events(path, data['run_id']), models)
+
+
+def _check_record_metadata(path, body):
     selected_path = str(path.expanduser().resolve())
     path, record, metadata = _record(path, with_metadata=True)
     data = record['data']
@@ -125,13 +133,20 @@ def validate_record(path, body):
                          f"remote budget (${body['evaluation']['max_model_credits']}); lower the remote "
                          'budget or select a matching local run with a sufficient cap; '
                          'actual local spending may be lower')
-    check_recorded_calls(path, data, record_models(models))
+    models = record_models(models)
     # Preserve failure/cancellation even when an outer wrapper and trial differ.
     statuses = {data['status'], metadata.get('status') if metadata else None}
     run_status = next(status for status in ('failed', 'cancelled', 'completed') if status in statuses)
-    return {'status': 'passed', 'run_id': data['run_id'], 'record_path': str(path),
-            'models': record_models(models), 'local_budget_cap_usd': cap,
-            'local_run_path': selected_path, 'local_run_status': run_status}
+    check = {'status': 'passed', 'run_id': data.get('run_id'), 'record_path': str(path),
+             'models': models, 'local_budget_cap_usd': cap,
+             'local_run_path': selected_path, 'local_run_status': run_status}
+    return path, record, check
+
+
+def validate_record(path, body):
+    record_path, record, check = _check_record_metadata(path, body)
+    check_recorded_calls(record_path, record['data'], check['models'])
+    return check
 
 
 def pending_request(state, body, base):

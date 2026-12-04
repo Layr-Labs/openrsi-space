@@ -186,7 +186,7 @@ def summarize(record_path):
                 details = event.get('data', {})
                 finding = history_rejection(details, event.get('request_id'))
                 if finding is not None:
-                    result['diagnostics'].append({**finding, 'path': str(event_path)})
+                    result['diagnostics'].append({**finding, 'event_path': str(event_path)})
                     break
                 reason = details.get('code')
                 if (event.get('kind') == 'gateway.budget_rejected'
