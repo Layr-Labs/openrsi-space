@@ -78,13 +78,11 @@ def develop(identity: str, workspace: Path, operation: str) -> int:
     workspace = workspace.resolve()
     validate_workspace(problem, workspace)
     command = problem["setup_command"] if operation == "setup" else problem["check_command"]
-    import os
-    environment = dict(os.environ)
     print(f"{problem['title']}: {operation} (local development; not official evidence)", flush=True)
     if operation == "check":
         # A previous score must never make a failed or empty check look successful.
         (workspace / problem["score_path"]).unlink(missing_ok=True)
-    result = subprocess.run(command, cwd=workspace, env=environment)
+    result = subprocess.run(command, cwd=workspace)
     if result.returncode == 0 and operation == "check":
         score_file = workspace / problem["score_path"]
         if not score_file.is_file():

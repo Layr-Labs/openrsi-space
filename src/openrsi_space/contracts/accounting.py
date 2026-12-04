@@ -17,12 +17,6 @@ LEGACY_VALIDITY = {"version": "ecdsa-trusted-checkpoints-v2"}
 VALIDITY = {"version": "ecdsa-trusted-checkpoints-v3"}
 
 
-def tier(value) -> int:
-    if type(value) is not int or value not in TIERS:
-        raise OpenRSIError("budget_tier must be 10, 20, 50 or 100 model credits.")
-    return value
-
-
 def base_pricing_schedule() -> dict:
     """Original pinned snapshot, retained for already-issued requests/receipts."""
     return read_json(Path(__file__).resolve().parents[1] / "pricing/pricing.json")
