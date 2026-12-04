@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path, PurePosixPath
 import re
+import struct
 import uuid
 import zipfile
 
@@ -134,17 +135,25 @@ def validate_document(document: dict) -> None:
 
 
 def digest_files(files: dict[str, bytes]) -> str:
+    version, _ = _bundle_hashes(files)
+    return version
+
+
+def _bundle_hashes(files: dict[str, bytes]) -> tuple[str, dict[str, str]]:
     hashes = {name: hashlib.sha256(content).hexdigest() for name, content in sorted(files.items())}
-    return hashlib.sha256(canonical(hashes)).hexdigest()
+    return hashlib.sha256(canonical(hashes)).hexdigest(), hashes
 
 
-def make_bundle(files: dict[str, bytes]) -> tuple[dict, bytes]:
+def _bundle_manifest(files: dict[str, bytes]) -> str:
     manifests = [name for name in ("problem.json", "harness.json", "run.json") if name in files]
     if len(manifests) != 1 or RESERVED in files:
         raise OpenRSIError("A bundle must contain exactly one problem, harness, or run manifest.")
-    document = json.loads(files[manifests[0]])
+    return manifests[0]
+
+
+def _bundle_snapshot(files: dict[str, bytes], manifest: str, document: dict) -> dict:
     validate_document(document)
-    if manifests[0] != f"{document['kind']}.json":
+    if manifest != f"{document['kind']}.json":
         raise OpenRSIError("Manifest filename and kind disagree.")
     if len(files) > 2000 or sum(map(len, files.values())) > MAX_BUNDLE_BYTES:
         raise OpenRSIError("Bundle exceeds the prototype's 64 MiB / 2000-file limit.")
@@ -152,11 +161,16 @@ def make_bundle(files: dict[str, bytes]) -> tuple[dict, bytes]:
         safe_relative(name)
         if any(part in IGNORED or part.startswith(".env") for part in PurePosixPath(name).parts):
             raise OpenRSIError(f"Excluded file in bundle: {name}")
-    snapshot = {
+    version, hashes = _bundle_hashes(files)
+    return {
         "schema_version": 1, "kind": document["kind"], "id": document["id"],
-        "version": digest_files(files), "document": document,
-        "files": {name: hashlib.sha256(data).hexdigest() for name, data in sorted(files.items())},
+        "version": version, "document": document, "files": hashes,
     }
+
+
+def make_bundle(files: dict[str, bytes]) -> tuple[dict, bytes]:
+    manifest = _bundle_manifest(files)
+    snapshot = _bundle_snapshot(files, manifest, json.loads(files[manifest]))
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, data in sorted({**files, RESERVED: canonical(snapshot)}.items()):
@@ -164,6 +178,18 @@ def make_bundle(files: dict[str, bytes]) -> tuple[dict, bytes]:
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, data)
     return snapshot, buffer.getvalue()
+
+
+def _read_bundle_snapshot(files: dict[str, bytes]) -> dict:
+    manifest = _bundle_manifest(files)
+    snapshot = _bundle_snapshot(files, manifest, json.loads(files[manifest]))
+    # Preserve errors for values that cannot be serialized in the snapshot.
+    canonical(snapshot)
+    for name in files:
+        # A legacy filename may outgrow the ZIP header when encoded as UTF-8.
+        if len(name) > 0xffff // 4:
+            struct.pack("<H", len(name.encode()))
+    return snapshot
 
 
 def open_bundle(content: bytes) -> tuple[dict, dict[str, bytes]]:
@@ -183,7 +209,7 @@ def open_bundle(content: bytes) -> tuple[dict, dict[str, bytes]]:
                     raise OpenRSIError("Directory entries and symlinks are not supported.")
                 files[entry.filename] = archive.read(entry)
         declared = json.loads(files.pop(RESERVED))
-        actual, _ = make_bundle(files)
+        actual = _read_bundle_snapshot(files)
         if declared != actual:
             raise OpenRSIError("Bundle does not match its content hashes.")
         return actual, files
