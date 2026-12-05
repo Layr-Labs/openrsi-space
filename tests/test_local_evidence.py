@@ -47,9 +47,12 @@ class EvidenceExportTests(LocalCheckTests):
                        {'total_tokens': -1}, {'total_tokens': True}, {'normalized_usd': None},
                        {'normalized_usd': -1}, {'normalized_usd': float('nan')}, {'status': 'unknown'},
                        {'status': []}, {'status': {}}, {'provider': []}, {'model': {}}):
-            bad = deepcopy(events); bad[-1]['data'].update(change); invalid.append(bad)
+            bad = deepcopy(events)
+            bad[-1]['data'].update(change)
+            invalid.append(bad)
         bad = deepcopy(events)
-        for event in bad[3:]: event['data']['model'] = 'undeclared-model'
+        for event in bad[3:]:
+            event['data']['model'] = 'undeclared-model'
         invalid.append(bad)
         for bad in invalid:
             with self.subTest(events=bad), self.assertRaises(OpenRSIError):
@@ -163,8 +166,10 @@ class EvidenceExportTests(LocalCheckTests):
         self.assertEqual(result['events'][2]['sequence'],3)
 
     def test_changed_source_cannot_export_as_matching_readiness(self):
-        self.save();self.body['source']['digest']='b'*64
-        with self.assertRaises(ValueError):bundle(self.path,self.body)
+        self.save()
+        self.body['source']['digest']='b'*64
+        with self.assertRaises(ValueError):
+            bundle(self.path,self.body)
 
     def test_openrouter_export_preserves_charge_without_matching_remote_budget(self):
         model = {'provider': 'openrouter', 'name': 'example/model'}
@@ -333,6 +338,7 @@ class EvidenceExportTests(LocalCheckTests):
         self.record['data']['configuration']['repository'] = {}
         self.save()
         wrapper = self.path.parent / 'run.json'
+        log = self.path.parent / 'usage/events.jsonl'
         alias = self.path.parent / 'alias'
         (alias / 'usage').mkdir(parents=True)
         (alias / 'record.json').symlink_to(self.path)
@@ -342,10 +348,87 @@ class EvidenceExportTests(LocalCheckTests):
         events = self.exchanges(self.event)
         events[1]['data']['response'] = 'Readiness log alongside the alias'
         (alias / 'usage/events.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
-        self.assertEqual(bundle(wrapper, self.body), bundle(self.path, self.body))
+        expected = bundle(self.path, self.body)
+        selections = {wrapper: [wrapper, self.path, log], alias: [self.path, log],
+                      alias / 'record.json': [self.path, log]}
+        for selected, inputs in selections.items():
+            with self.subTest(selected=selected):
+                with patch.object(Path, 'open', autospec=True, side_effect=Path.open) as opens:
+                    self.assertEqual(bundle(selected, self.body), expected)
+                self.assertEqual([call.args[0] for call in opens.call_args_list], inputs)
 
-        del self.record['data']['configuration']['repository']
-        self.path.write_text(json.dumps(self.record))
-        (self.path.parent / 'usage/events.jsonl').write_text('')
-        with self.assertRaisesRegex(KeyError, 'repository'):
-            bundle(wrapper, self.body)
+        # The log beside the link is valid, but it is not the record's own.
+        log.write_text('')
+        for selected in selections:
+            with self.subTest(selected=selected), self.assertRaisesRegex(OpenRSIError, 'complete model exchanges'):
+                bundle(selected, self.body)
+
+    def two_exchanges(self):
+        return self.exchanges(self.event) + self.exchanges({**self.event, 'request_id': 'req-2', 'sequence': 6})
+
+    def test_non_utf8_locale_exports_the_validated_log_after_replacement(self):
+        from openrsi_space.client import local_evidence
+        self.record['data']['configuration']['repository'] = {}
+        self.save()
+        log = self.path.parent / 'usage/events.jsonl'
+        events = self.exchanges(self.event)
+        events[1]['data']['response'] = {'content': 'Réponse enregistrée • 記録'}
+        log.write_text(''.join(json.dumps(event, ensure_ascii=False) + '\n' for event in events), encoding='utf-8')
+        expected = bundle(self.path, self.body)
+        self.assertEqual(expected['events'][1]['data']['response'], events[1]['data']['response'])
+        original_open, check_calls = Path.open, local_evidence._check_calls
+
+        def open_latin1(path, mode='r', *args, **kwargs):
+            if 'b' not in mode:
+                kwargs['encoding'] = 'latin-1'
+            return original_open(path, mode, *args, **kwargs)
+
+        def check_then_replace(*args):
+            calls = check_calls(*args)
+            log.write_bytes(''.join(json.dumps(event) + '\n' for event in self.two_exchanges()).encode())
+            return calls
+
+        with patch.object(Path, 'open', open_latin1), patch.object(local_evidence, '_check_calls', check_then_replace):
+            self.assertEqual(bundle(self.path, self.body), expected)
+        self.assertEqual(len(recorded_events(self.path, self.event['run_id'])), 6)
+
+    def test_carriage_returns_do_not_reopen_the_log(self):
+        self.record['data']['configuration']['repository'] = {}
+        self.save()
+        log = self.path.parent / 'usage/events.jsonl'
+        original = log.read_bytes()
+        expected = bundle(self.path, self.body)
+        for content, error in ((original[:-1] + b'\r', None), (b'{\r' + original[1:], json.JSONDecodeError)):
+            with self.subTest(content=content):
+                log.write_bytes(content)
+                self.assertEqual(len(recorded_events(self.path, self.event['run_id'])), 3)
+                with patch.object(Path, 'open', autospec=True, side_effect=Path.open) as opens:
+                    if error is None:
+                        self.assertEqual(bundle(self.path, self.body), expected)
+                    else:
+                        with self.assertRaises(error):
+                            bundle(self.path, self.body)
+                self.assertEqual([call.args[0] for call in opens.call_args_list], [self.path, log])
+
+    def test_record_naming_another_record_exports_only_itself(self):
+        from copy import deepcopy
+        self.record['data']['configuration']['repository'] = {'commit': '1'*40}
+        self.save()
+        other = self.root / 'other/record.json'
+        newer = deepcopy(self.record)
+        newer['data']['configuration']['repository'] = {'commit': '2'*40}
+        newer['data']['usage']['model_requests'] = 2
+        (other.parent / 'usage').mkdir(parents=True)
+        other.write_text(json.dumps(newer))
+        (other.parent / 'usage/events.jsonl').write_text(
+            ''.join(json.dumps(event) + '\n' for event in self.two_exchanges()))
+        expected = bundle(self.path, self.body)
+        self.path.write_text(json.dumps({**self.record, 'id': 'local-test', 'status': 'completed',
+                                         'record_path': str(other)}))
+        wrapper = self.path.parent / 'run.json'
+        with patch.object(Path, 'open', autospec=True, side_effect=Path.open) as opens:
+            exported = bundle(wrapper, self.body)
+        self.assertEqual(exported, expected)
+        self.assertEqual(exported['runtime_revision'], '1'*40)
+        self.assertEqual([call.args[0] for call in opens.call_args_list],
+                         [wrapper, self.path, self.path.parent / 'usage/events.jsonl'])
