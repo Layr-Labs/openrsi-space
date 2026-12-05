@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -72,19 +73,20 @@ def expect(condition, message):
 
 
 def doctor():
-    """Read-only: is this checkout worth driving? Returns git status to compare after the run."""
-    status = run("git", "status", "--porcelain")
+    """Read-only: is this checkout worth driving? Returns HEAD and git status to compare after the run."""
+    head, status = run("git", "rev-parse", "HEAD"), run("git", "status", "--porcelain")
     problems = [message for bad, message in (
         (sys.version_info < (3, 11), "Python 3.11 or newer is required"),
         (shutil.which("uv") is None, "uv is not installed"),
         (status.returncode != 0, "this is not a git checkout"),
+        (head.returncode != 0, "HEAD is not a commit"),
         (run("git", "check-ignore", "-q", EVIDENCE).returncode != 0, ".verify/ is not gitignored"),
     ) if bad]
     expect(not problems, "doctor: " + "; ".join(problems))
     uv = passed(run("uv", "--version")).strip()
     print(f"doctor: Python {platform.python_version()}, {uv}, .verify/ ignored, "
           f"checkout {'dirty' if status.stdout else 'clean'}", flush=True)
-    return status.stdout, uv
+    return (head.stdout.strip(), status.stdout), uv
 
 
 class Evaluator(BaseHTTPRequestHandler):
@@ -180,18 +182,32 @@ def harness_build(ctx):
     built = json.loads(cli(ctx, "harness", "build", ctx.harness))
     record = ctx.state / "builds" / built["id"]
     expect(built["evidence"] == "local-build" and built["harness"]["id"] == "verify-loop"
-           and json.loads((record / "build.json").read_text()) == built and (record / "source.zip").is_file(),
+           and json.loads((record / "build.json").read_text()) == built,
            "harness build did not record the build it printed")
+    try:
+        with zipfile.ZipFile(record / "source.zip") as archive:
+            source = {name: archive.read(name) for name in archive.namelist()}
+    except (OSError, zipfile.BadZipFile) as error:
+        raise Red(f"source.zip is not a readable zip archive: {error}") from error
+    harness = {path.relative_to(ctx.harness).as_posix(): path.read_bytes()
+               for path in ctx.harness.rglob("*") if path.is_file()}
+    # The archive is the harness directory, byte for byte, plus the one snapshot entry the CLI adds.
+    expect({"harness.json", "agent.py"} <= harness.keys() <= source.keys() and len(source) == len(harness) + 1
+           and all(source[name] == content for name, content in harness.items()),
+           "source.zip does not hold the harness files that were built")
 
 
 def remote_policies(ctx):
     ctx.server.hits.clear()
+    shown = {}
     for operation, (_, document) in POLICIES.items():
-        shown = json.loads(cli(ctx, "remote", operation, *([ctx.harness] if operation == "limits" else [])))
-        expect(all(shown.get(key) == value for key, value in document.items()),
+        shown[operation] = reply = json.loads(
+            cli(ctx, "remote", operation, *([ctx.harness] if operation == "limits" else [])))
+        expect(isinstance(reply, dict) and all(reply.get(key) == value for key, value in document.items()),
                f"remote {operation} did not print the served policy")
-    files = sum(path.is_file() for path in ctx.harness.rglob("*"))
-    expect(shown.get("within_size_limits") is True and shown["local_source"]["file_count"] == files,
+    limits, files = shown["limits"], sum(path.is_file() for path in ctx.harness.rglob("*"))
+    expect(limits.get("within_size_limits") is True and isinstance(limits.get("local_source"), dict)
+           and limits["local_source"].get("file_count") == files,
            "remote limits did not measure the local harness")
     expect(ctx.server.hits == [{"path": route, "authorization": False} for route in ROUTES],
            f"public policy commands sent unexpected requests: {ctx.server.hits}")
@@ -294,24 +310,29 @@ def main():
     if args.doctor:
         return 0
     evidence = {
-        "passed": False, "failure": None, "commit": passed(run("git", "rev-parse", "HEAD")).strip(),
-        "dirty": bool(before), "platform": platform.platform(), "python": platform.python_version(), "uv": uv,
+        "passed": False, "failure": None, "commit": before[0],
+        "dirty": bool(before[1]), "platform": platform.platform(), "python": platform.python_version(), "uv": uv,
         "docker": "stand-in script; no image was built", "tests": None, "drive": {}, "loopback": [], "faults": {}}
     EVIDENCE.parent.mkdir(exist_ok=True)
-    ctx = start(Path(tempfile.mkdtemp(prefix="openrsi-verify-")), evidence)
+    scratch, ctx = Path(tempfile.mkdtemp(prefix="openrsi-verify-")), None
     try:
-        verify(ctx, args.prove)
+        try:
+            ctx = start(scratch, evidence)
+            verify(ctx, args.prove)
+        finally:
+            if ctx:
+                ctx.server.shutdown()
+                ctx.server.server_close()
+            shutil.rmtree(scratch)
         evidence["passed"] = True
-    except (Red, OSError, ValueError, KeyError) as red:
+    except Exception as red:  # Whatever a step raised, evidence.json records it before the exit.
         evidence["failure"] = f"{type(red).__name__}: {red}"
-    finally:
-        ctx.server.shutdown()
-        ctx.server.server_close()
-        shutil.rmtree(ctx.scratch)
-    if run("git", "status", "--porcelain").stdout != before:
-        evidence.update(passed=False, failure="the run changed the checkout: git status differs")
+    after = run("git", "rev-parse", "HEAD").stdout.strip(), run("git", "status", "--porcelain").stdout
+    changed = [what for what, was, now in zip(("HEAD moved", "git status differs"), before, after) if was != now]
+    if changed:
+        evidence.update(passed=False, failure="the run changed the checkout: " + " and ".join(changed))
     evidence["commands"] = COMMANDS
-    EVIDENCE.write_text(json.dumps(evidence, indent=2).replace(str(ctx.scratch), "$SCRATCH") + "\n")
+    EVIDENCE.write_text(json.dumps(evidence, indent=2).replace(str(scratch), "$SCRATCH") + "\n")
     print(f"verify: {'PASSED' if evidence['passed'] else 'FAILED: ' + evidence['failure']}; "
           f"evidence in {EVIDENCE.relative_to(ROOT)}", file=sys.stdout if evidence["passed"] else sys.stderr)
     return 0 if evidence["passed"] else 1
