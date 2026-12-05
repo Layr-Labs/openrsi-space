@@ -40,10 +40,15 @@ class Red(Exception):
     """A check failed; the message is its diagnostic."""
 
 
-def run(*argv, cwd=ROOT, env=None):
+def run(*argv, cwd=ROOT, env=None, timeout: int = 600):
     argv = [str(part) for part in argv]
     started = time.monotonic()
-    done = subprocess.run(argv, cwd=cwd, env=env, check=False, capture_output=True, encoding="utf-8", errors="replace")
+    try:
+        done = subprocess.run(argv, cwd=cwd, env=env, check=False, capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # A killed command is a failed one: every caller already fails closed on a nonzero exit.
+        done = subprocess.CompletedProcess(argv, 124, "", f"{argv[0]} did not finish in {timeout} seconds")
     COMMANDS.append({"argv": argv, "exit": done.returncode, "seconds": round(time.monotonic() - started, 2)})
     return done
 
@@ -58,6 +63,15 @@ def passed(done):
 def expect(condition, message):
     if not condition:
         raise Red(message)
+
+
+def redact(value, path):
+    """`value` with `path` shown as $SCRATCH in every string, before JSON escaping can disguise it."""
+    if isinstance(value, str):
+        return value.replace(path, "$SCRATCH")
+    if isinstance(value, dict):
+        return {redact(key, path): redact(item, path) for key, item in value.items()}
+    return [redact(item, path) for item in value] if isinstance(value, (list, tuple)) else value
 
 
 def git(*args):
@@ -85,6 +99,8 @@ def doctor():
 class Evaluator(BaseHTTPRequestHandler):
     """Loopback evaluator for the public policy routes; a fault sets `answer` for every reply."""
 
+    timeout = 30  # Seconds a request socket may stay silent before its handler gives up.
+
     def do_GET(self):
         self.server.hits.append({"path": self.path, "authorization": "Authorization" in self.headers})
         status, document = self.server.answer or ((200, ROUTES[self.path]) if self.path in ROUTES else (404, {}))
@@ -99,10 +115,7 @@ class Evaluator(BaseHTTPRequestHandler):
 
 
 def start(scratch, evidence):
-    """Scratch paths, the loopback evaluator and the solver's environment for one run."""
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Evaluator)
-    server.hits, server.answer = [], None
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    """Scratch paths, the solver's environment and, last, the loopback evaluator for one run."""
     for folder in ("bin", "home", "tmp", "work"):
         (scratch / folder).mkdir()
     # Docker is the one boundary not crossed: this stand-in answers every call with an image ID.
@@ -110,12 +123,21 @@ def start(scratch, evidence):
     docker.write_text("#!/bin/sh\necho sha256:" + "0" * 64 + "\n")
     docker.chmod(0o755)
     venv, work = scratch / "venv", scratch / "work"
+    # No source tree, login or token reaches the installed CLI.
+    env = {"PATH": f"{docker.parent}{os.pathsep}{os.environ['PATH']}", "HOME": str(scratch / "home"),
+           "TMPDIR": str(scratch / "tmp")}
+    # The server comes after everything above that can fail, so a setup failure leaves none behind.
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Evaluator)
+    try:
+        server.hits, server.answer = [], None
+        env["OPENRSI_EVALUATOR_URL"] = f"http://127.0.0.1:{server.server_port}"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    except BaseException:
+        server.server_close()
+        raise
     return SimpleNamespace(
         scratch=scratch, evidence=evidence, server=server, venv=venv, python=venv / "bin/python",
-        cli=venv / "bin/openrsi-space", work=work, state=work / "state", harness=work / "harness",
-        # No source tree, login or token reaches the installed CLI.
-        env={"PATH": f"{docker.parent}{os.pathsep}{os.environ['PATH']}", "HOME": str(scratch / "home"),
-             "TMPDIR": str(scratch / "tmp"), "OPENRSI_EVALUATOR_URL": f"http://127.0.0.1:{server.server_port}"})
+        cli=venv / "bin/openrsi-space", work=work, state=work / "state", harness=work / "harness", env=env)
 
 
 def cli(ctx, *args):
@@ -281,8 +303,6 @@ def main():
     parser.add_argument("--doctor", action="store_true", help="Only check that this checkout is worth driving.")
     parser.add_argument("--prove", action="store_true", help="Also seed each fault; every one must turn the loop red.")
     args = parser.parse_args()
-    # Source capture refuses a symlinked ancestor, and macOS keeps TMPDIR behind the /var symlink.
-    tempfile.tempdir = os.environ["TMPDIR"] = os.path.realpath(tempfile.gettempdir())
     try:
         before, uv = doctor()
     except (Red, OSError) as red:
@@ -298,15 +318,20 @@ def main():
     scratch = ctx = None
     try:
         try:
+            # Source capture refuses a symlinked ancestor, and macOS keeps TMPDIR behind the /var symlink.
+            # Only a run resolves it: the doctor never probes TMPDIR.
+            tempfile.tempdir = os.environ["TMPDIR"] = os.path.realpath(tempfile.gettempdir())
             scratch = Path(tempfile.mkdtemp(prefix="openrsi-verify-"))
             ctx = start(scratch, evidence)
             verify(ctx, args.prove)
         finally:
-            if ctx:
-                ctx.server.shutdown()
-                ctx.server.server_close()
-            if scratch:
-                shutil.rmtree(scratch)
+            try:
+                if ctx:
+                    ctx.server.shutdown()
+                    ctx.server.server_close()
+            finally:  # A server that will not stop must not keep the scratch directory on disk.
+                if scratch:
+                    shutil.rmtree(scratch, ignore_errors=False)
         evidence["passed"] = True
     except Exception as red:  # Whatever a step raised, evidence.json records it before the exit.
         evidence["failure"] = f"{type(red).__name__}: {red}"
@@ -318,8 +343,7 @@ def main():
         drift = "the checkout is not as the run found it: " + " and ".join(changed)
         evidence.update(passed=False, failure="; ".join(filter(None, (evidence["failure"], drift))))
     evidence["commands"] = COMMANDS
-    report = json.dumps(evidence, indent=2)
-    EVIDENCE.write_text((report.replace(str(scratch), "$SCRATCH") if scratch else report) + "\n")
+    EVIDENCE.write_text(json.dumps(redact(evidence, str(scratch)) if scratch else evidence, indent=2) + "\n")
     print(f"verify: {'PASSED' if evidence['passed'] else 'FAILED: ' + evidence['failure']}; "
           f"evidence in {EVIDENCE.relative_to(ROOT)}", file=sys.stdout if evidence["passed"] else sys.stderr)
     return 0 if evidence["passed"] else 1
