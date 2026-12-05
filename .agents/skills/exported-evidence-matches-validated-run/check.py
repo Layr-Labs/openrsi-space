@@ -5,7 +5,7 @@ Reads four code facts from the client, runs TLC on ExportedEvidenceMatchesValida
 each configuration, and prints one verdict per configuration.
 Exit 0: the rule holds. Exit 1: the rule breaks (see the report), --repro
 shows the real bundle exporting files that validation never read, or --prove
-finds a result that is not the known one or a seeded break that is not caught.
+finds the rule broken, or a reread control or a seeded break that is not caught.
 Exit 2: setup error, a covered file that differs from its pinned SHA-256, code
 the script does not recognize, a fixture that no longer drives the code, a TLC
 run with no clear result, or a model that cannot reach the states its rule is about.
@@ -39,8 +39,8 @@ sys.dont_write_bytecode = True
 EVIDENCE = "src/openrsi_space/client/local_evidence.py"
 CHECK = "src/openrsi_space/client/local_check.py"
 COVERED_FILES = {
-    EVIDENCE: "df957fd14336059a7d6d9f2fe6a395dfd9e497bf9d2087de54df138066bb25a1",
-    CHECK: "087372cc26640c40082f797a97d98ecdaa2d6d6d7e1d7b730be9842cabc9bdb9",
+    EVIDENCE: "2170be6f3ed2d95a9cc1e349ed4dd0d95bdf48ca8cb117aa9e3673762cb66622",
+    CHECK: "fd6999ae74622b35ffac047b0f1f5c1a358a594a8879ff575dc4c14207bfe130",
 }
 # The one TLC release this check runs on: tla2tools.jar v1.7.4, pinned by its SHA-256.
 TLA2TOOLS_VERSION = "1.7.4"
@@ -63,48 +63,50 @@ ALL_PATHS = ("default", "binary", "separate")
 class Config(NamedTuple):
     name: str
     meaning: str
-    overrides: dict     # code facts this configuration sets instead of reading
     environment: dict
-    holds: bool         # the rule's known verdict for the pinned files
 
 
 def environment(writer, leaves_folder, paths=ALL_PATHS):
     return {"Paths": paths, "WriterMayReplace": writer, "ExportLeavesFolder": leaves_folder}
 
 
-CONCURRENT = Config("concurrent-update", "Another process may replace the record or transcript during export.",
-                    {}, environment(True, False), False)
+CONCURRENT = Config("concurrent-update", "Another process may replace the record or transcript during export, "
+                    "and record.json may be a link to, or name, a record in another folder.",
+                    environment(True, True))
 LINKED = Config("linked-record", "Nothing changes the run files, but record.json is a link to, or names, "
-                "a record in another folder.", {}, environment(False, True), False)
-DEFAULT = Config("default-path", "Another process may replace the files, and the run takes the default path: "
-                 "a UTF-8 transcript beside the record.", {}, environment(True, False, ("default",)), True)
+                "a record in another folder.", environment(False, True))
+DEFAULT = Config("default-path", "Another process may replace the files, and the run folder is the default kind: "
+                 "a UTF-8 transcript beside the record.", environment(True, False, ("default",)))
 UNCHANGED_FOLDER = Config("unchanged-folder", "The run files stay unchanged during export and sit in one folder.",
-                          {}, environment(False, False), True)
-FIX = Config("fix", "The proposed fix exports the record and transcript that validation read, on every path. "
-             "Another process may still replace the files, and the record may still be a link.",
-             {"BinaryFallbackRereadsTranscript": False, "SeparateExportRereadsRecord": False,
-              "SeparateExportRereadsTranscript": False}, environment(True, True), True)
-CONFIGS = [CONCURRENT, LINKED, DEFAULT, UNCHANGED_FOLDER, FIX]
+                          environment(False, False))
+CONFIGS = [CONCURRENT, LINKED, DEFAULT, UNCHANGED_FOLDER]
+# Each reread the code no longer has, and the configuration it breaks. --prove sets the fact to TRUE there
+# and TLC must break the rule, so a pass with the fact FALSE is not a model that cannot see a reread.
+REREAD_CONTROLS = (("BinaryFallbackRereadsTranscript", CONCURRENT), ("SeparateExportRereadsRecord", LINKED),
+                   ("SeparateExportRereadsTranscript", LINKED))
 
 # Code shapes, written as ast.unparse prints them.
 READ_RECORD = "path, record, metadata = _record(path, with_metadata=True)"
-BINARY_OPEN = "(path.parent / 'usage/events.jsonl').open('rb')"
+RESOLVE_SELECTED = ["path = path.resolve()", "document = read_json(path)"]
+RESOLVE_NAMED = ["path = (adjacent if adjacent.is_file() else Path(document['record_path'])).expanduser().resolve()",
+                 "document = read_json(path)"]
+RETURN_RECORD = "return (path, document, metadata) if with_metadata else (path, document)"
 RUN_FILTER = "event.get('run_id') != run_id or event.get('kind') not in KINDS"
 VALIDATE_CALLS = "calls = validate_exchanges(events, models)"
 COUNT_GUARD = "len(calls) != data['usage']['model_requests']"
-CHECK_RECORDED = "return _check_calls(data, recorded_events(path, data['run_id']), models)"
-REREAD_OPEN = "(path.parent / 'usage/events.jsonl').open()"
-ONCE_OPEN = "(record_path.parent / 'usage/events.jsonl').open()"
-DEFAULT_CHECK = "_check_calls(data, events, models)"
-BINARY_CHECK = "check_recorded_calls(record_path, data, models)"
-BINARY_FALLBACK = [BINARY_CHECK, "events, export_size = _read_export_events(record_path, run_id)",
-                   "validate_exchanges(events, models)", "return (events, export_size)"]
-BUNDLE_START = ["record_path, record, check = _check_record_metadata(Path(path), body)", "data = record['data']"]
-SEPARATE_CHECK = "check_recorded_calls(record_path, data, check['models'])"
-SEPARATE_EXPORT = [SEPARATE_CHECK, "export_path, record = _record(record_path)",
-                   "events, size = _read_export_events(export_path, check['run_id'])"]
-ONE_PASS = ["events, size = _read_and_validate_once(record_path, data, check['models'])"]
-SEPARATE_SHAPE_CHECK = ["validate_exchanges(events, check['models'])"]
+RECORD_READS = {"read_json", "open", "read_text", "read_bytes"}  # _check_record_metadata leaves these to _record
+ONCE_OPEN = "(record_path.parent / 'usage/events.jsonl').open('rb')"
+ONE_PASS_CHECK = "_check_calls(data, events, models)"
+ONCE_START = ["run_id = data['run_id']", "events, raw_size, export_size, export_error = ([], 0, 0, None)"]
+ONCE_END = [ONE_PASS_CHECK, "if export_error is not None:\n    raise export_error", "return (events, export_size)"]
+ONCE_CALLS = {"open", "readline", "len", "OpenRSIError", "_text_event", "loads", "isinstance", "get", "_project",
+              "canonical", "append", "_check_calls"}
+BUNDLE_START = ["record_path, record, check = _check_record_metadata(Path(path), body)", "data = record['data']",
+                "_check_usage(data)", "events, size = _read_and_validate_once(record_path, data, check['models'])"]
+SIZE_GUARD = "len(canonical(document)) + size + len(events) - 1 > MAX_BYTES"
+BUNDLE_END = ["document['events'] = events", "return document"]
+BUNDLE_CALLS = {"_check_record_metadata", "Path", "_check_usage", "_read_and_validate_once", "digest", "get", "len",
+                "canonical", "OpenRSIError"}
 ATTACH = ["document = bundle(local_check.get('local_run_path') or local_check['record_path'], body)",
           "raw_document = canonical(document)", "expected = hashlib.sha256(raw_document).hexdigest()"]
 
@@ -144,9 +146,19 @@ def module_functions(path, *names):
 
 
 def called(node):
-    """Name of each function or method called inside node, once per call."""
+    """Name of each function or method called inside node, once per call. None for a call of anything else."""
     return [n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None)
             for n in ast.walk(node) if isinstance(n, ast.Call)]
+
+
+def returns(node):
+    """How many `return` statements node holds."""
+    return sum(isinstance(n, ast.Return) for n in ast.walk(node))
+
+
+def raises_only(node):
+    """Whether an `if` does nothing but raise, with no `else`."""
+    return len(node.body) == 1 and isinstance(node.body[0], ast.Raise) and not node.orelse
 
 
 def statements(body):
@@ -173,23 +185,27 @@ def branches(function, test):
 
 
 def validation_compares_count(path):
-    """local_check.py: validation reads record.json once, then one count check
-    runs on every path. Returns whether that check compares the request count."""
-    check_record_metadata, recorded_events, check_calls, check_recorded_calls = module_functions(
-        path, "_check_record_metadata", "recorded_events", "_check_calls", "check_recorded_calls")
-    metadata_steps = statements(check_record_metadata.body)
-    require(READ_RECORD in metadata_steps and called(check_record_metadata).count("_record") == 1
-            and metadata_steps[-1] == "return (path, record, check)",
-            "_check_record_metadata no longer reads record.json once and returns that record and its path")
-    require(opened(recorded_events) == [BINARY_OPEN] and RUN_FILTER in tests(recorded_events),
-            "recorded_events no longer reads this run's events from usage/events.jsonl beside the record")
+    """local_check.py: validation reads record.json once, behind any link, then
+    one count check runs. Returns whether that check compares the request count."""
+    record, check_record_metadata, check_calls = module_functions(
+        path, "_record", "_check_record_metadata", "_check_calls")
+    record_steps, named = statements(record.body), branches(record, "'record_path' in document")
+    require(record_steps[2:4] == RESOLVE_SELECTED and len(named) == 1
+            and statements(named[0].body)[-2:] == RESOLVE_NAMED and not named[0].orelse
+            and called(record).count("read_json") == 2 and assigned(record, "path") == 4
+            and record_steps[-1] == RETURN_RECORD,
+            "_record no longer resolves a link before each read of a record and returns the path it read")
+    metadata_steps, metadata_calls = statements(check_record_metadata.body), called(check_record_metadata)
+    require(READ_RECORD in metadata_steps and metadata_calls.count("_record") == 1
+            and not RECORD_READS & set(metadata_calls)
+            and assigned(check_record_metadata, "path") == 1 and assigned(check_record_metadata, "record") == 1
+            and metadata_steps[-1] == "return (path, record, check)" and returns(check_record_metadata) == 1,
+            "_check_record_metadata no longer reads record.json once, through _record, and returns that record "
+            "and its path")
     check_steps = statements(check_calls.body)
     require(check_steps[0] == VALIDATE_CALLS and check_steps[-1] == "return calls",
             "_check_calls no longer validates the exchanges it is given and returns them")
-    require(statements(check_recorded_calls.body)[-1] == CHECK_RECORDED,
-            "check_recorded_calls no longer runs _check_calls on the events recorded_events read")
-    count_guards = [n for n in branches(check_calls, COUNT_GUARD)
-                    if len(n.body) == 1 and isinstance(n.body[0], ast.Raise)]
+    count_guards = [n for n in branches(check_calls, COUNT_GUARD) if raises_only(n)]
     count_reads = [n for n in ast.walk(check_calls) if isinstance(n, ast.Call) and ast.unparse(n) == "len(calls)"]
     if count_guards and len(count_reads) == 1:
         return True
@@ -198,54 +214,42 @@ def validation_compares_count(path):
 
 
 def require_export_shape(path):
-    """local_evidence.py: every path through bundle has the one shape the model
-    knows, today's code, in which the binary fallback and the separate export reread."""
-    read_export_events, read_once, bundle, attach = module_functions(
-        path, "_read_export_events", "_read_and_validate_once", "bundle", "attach")
+    """local_evidence.py: bundle has the one shape the model knows, in which
+    every run folder takes one pass and no file is opened twice."""
+    read_once, bundle, attach = module_functions(path, "_read_and_validate_once", "bundle", "attach")
 
-    # The default path and the binary fallback.
-    require(opened(read_export_events) == [REREAD_OPEN] and RUN_FILTER in tests(read_export_events)
-            and statements(read_export_events.body)[-1] == "return (events, size)",
-            "_read_export_events no longer reads this run's events from usage/events.jsonl beside the path it is given")
+    # The one pass: open the transcript once, as bytes, keep this run's events, check their count, return them.
     once_steps, once_calls = statements(read_once.body), called(read_once)
-    require(opened(read_once) == [ONCE_OPEN] and RUN_FILTER in tests(read_once),
-            "_read_and_validate_once no longer reads this run's events from usage/events.jsonl once")
-    fallback = branches(read_once, "binary_readiness")
-    require(len(fallback) == 1 and statements(fallback[0].body) == BINARY_FALLBACK and not fallback[0].orelse
-            and once_calls.count("check_recorded_calls") == 2 and once_calls.count("_read_export_events") == 1,
-            "the binary fallback in _read_and_validate_once has a shape the model does not know")
-    # The function must end: the fallback, the count check, the export error, the return.
-    require(len(once_steps) >= 4 and read_once.body[-4] is fallback[0] and once_steps[-3] == DEFAULT_CHECK
-            and once_steps[-1] == "return (events, export_size)"
-            and once_calls.count("_check_calls") == 1 and assigned(read_once, "events") == 2,
-            "the default path in _read_and_validate_once no longer checks and returns the events it read")
+    require(opened(read_once) == [ONCE_OPEN] and once_calls.count("open") == 1 and RUN_FILTER in tests(read_once),
+            "_read_and_validate_once no longer reads this run's events from usage/events.jsonl once, as bytes")
+    # Its six statements: two that set up, the pass, the count check, the export error, the one return.
+    # Nothing between the count check and the return can change the events, and no call is one the pass lacks today.
+    require(len(once_steps) == 6 and once_steps[:2] == ONCE_START
+            and once_steps[2].splitlines()[0] == f"with {ONCE_OPEN} as stream:" and once_steps[3:] == ONCE_END
+            and returns(read_once) == 1 and set(once_calls) == ONCE_CALLS
+            and once_calls.count("_check_calls") == 1 and assigned(read_once, "events") == 1,
+            "_read_and_validate_once no longer checks and returns the events it read, with no other call or return")
 
-    # bundle: validation first, then the separate export or the one pass above.
+    # bundle: read the record, run the one pass, build the document from both, refuse one too large. Nothing else.
     bundle_steps, bundle_calls = statements(bundle.body), called(bundle)
-    require(bundle_steps[:2] == BUNDLE_START and bundle_calls.count("_check_record_metadata") == 1,
-            "bundle no longer starts by checking the record with _check_record_metadata")
-    separate = branches(bundle, "separate_export")
-    require(len(separate) == 2 and statements(separate[0].body) == SEPARATE_EXPORT
-            and statements(separate[0].orelse) == ONE_PASS
-            and statements(separate[1].body) == SEPARATE_SHAPE_CHECK and not separate[1].orelse
-            and assigned(bundle, "record") == 2 and assigned(bundle, "events") == 2
-            and all(bundle_calls.count(name) == 1
-                    for name in ("_record", "_read_export_events", "check_recorded_calls")),
-            "the separate export in bundle has a shape the model does not know")
-    documents = [n.value for n in bundle.body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "document"]
+    require(bundle_steps[:len(BUNDLE_START)] == BUNDLE_START and bundle_steps[-len(BUNDLE_END):] == BUNDLE_END
+            and len(bundle_steps) == len(BUNDLE_START) + 2 + len(BUNDLE_END)  # the document and its size limit
+            and isinstance(bundle.body[5], ast.If) and ast.unparse(bundle.body[5].test) == SIZE_GUARD
+            and raises_only(bundle.body[5]) and returns(bundle) == 1 and set(bundle_calls) == BUNDLE_CALLS
+            and all(bundle_calls.count(name) == 1 for name in ("_check_record_metadata", "_read_and_validate_once"))
+            and assigned(bundle, "record") == 1 and assigned(bundle, "events") == 1,
+            "bundle no longer reads the record once, runs one pass over the transcript, and returns the document, "
+            "with no other call or return")
+    documents = [n.value for n in bundle.body
+                 if isinstance(n, ast.Assign) and len(n.targets) == 1 and ast.unparse(n.targets[0]) == "document"]
     require(len(documents) == 1 and assigned(bundle, "document") == 1 and isinstance(documents[0], ast.Dict)
             and all(isinstance(key, ast.Constant) for key in documents[0].keys),  # a ** entry has no key
             "bundle no longer builds one document dict from literal keys")
     fields = {key.value: ast.unparse(value) for key, value in zip(documents[0].keys, documents[0].values)}
     require(fields.get("runtime_revision", "").startswith("record['data']")
             and fields.get("run_id") == "check['run_id']" and fields.get("models") == "check['models']"
-            and fields.get("events") == "[]" and "document['events'] = events" in bundle_steps
-            and bundle_steps[-1] == "return document",
+            and fields.get("events") == "[]",
             "bundle's document takes its record, run bindings or events from a source the model does not know")
-    # No path compares the request count after a reread: the Upload step in the model has no such check.
-    require(not any("model_requests" in ast.unparse(node) or "_check_calls" in called(node)
-                    for node in (bundle, read_export_events, fallback[0])),
-            "the export now compares a request count; teach read_facts and the model's Upload step that shape")
     attach_steps = [step for step in statements(attach.body) if step in ATTACH]
     require(attach_steps == ATTACH and assigned(attach, "document") == 1
             and any(keyword.arg == "document" and ast.unparse(keyword.value) == "document"
@@ -258,28 +262,22 @@ def read_facts(root):
     Any other shape is OUT OF SYNC, never a silent TRUE or FALSE."""
     compares = validation_compares_count(root / CHECK)
     require_export_shape(root / EVIDENCE)
-    # The rereads have one known shape each, matched above: today's code.
+    # The one shape matched above opens each file once, so no kind of run folder is read again. A reread
+    # in any shape is OUT OF SYNC, not TRUE.
     return {
         "CheckComparesCount": compares,
-        "BinaryFallbackRereadsTranscript": True,
-        "SeparateExportRereadsRecord": True,
-        "SeparateExportRereadsTranscript": True,
+        "BinaryFallbackRereadsTranscript": False,
+        "SeparateExportRereadsRecord": False,
+        "SeparateExportRereadsTranscript": False,
     }
 
 
-def path_report(facts):
-    """What each path through bundle exports, in plain words, from the facts."""
-    again = "it does not compare the request count again"
-    binary = ("opens usage/events.jsonl again after validation; " + again
-              if facts["BinaryFallbackRereadsTranscript"] else "exports the events validation read")
-    reread = [name for name, fact in (("record.json", "SeparateExportRereadsRecord"),
-                                      ("usage/events.jsonl", "SeparateExportRereadsTranscript")) if facts[fact]]
-    separate = (f"opens {' and '.join(reread)} again after validation; " + again
-                if reread else "exports the record and events validation read")
-    return ("Paths through bundle:\n"
-            "  default (a UTF-8 transcript beside the record): exports the record and events validation read.\n"
-            f"  binary fallback (a non-UTF-8 locale, a bare carriage return, or a 192 MiB line): {binary}.\n"
-            f"  separate export (record.json is a link into another folder, or names another record): {separate}.")
+# What the matched shape does with each kind of run folder, in plain words.
+FOLDER_REPORT = """Kinds of run folder, all read by bundle in one pass:
+  default (a UTF-8 transcript beside the record): exports the record and events validation read.
+  binary (a non-UTF-8 locale, a bare carriage return, or a 192 MiB line): the same pass, which reads bytes.
+  separate (record.json is a link into another folder, or names another record): the same pass, on the
+    record the link leads to and the transcript beside it. The record is not followed to a second one."""
 
 
 def drift(root):
@@ -392,7 +390,7 @@ def tools(private):
             fail(f"{jar} has sha256 {digest}; this check is pinned to tla2tools v{TLA2TOOLS_VERSION} "
                  f"({TLA2TOOLS_SHA256}).")
         (private / JAR).write_bytes(contents)
-        shutil.copy(SPEC, private / SPEC.name)
+        shutil.copyfile(SPEC, private / SPEC.name)  # not copy: a read-only model must leave a removable copy
         # tla2tools 1.7.4 reports a run unless ~/.tlaplus/esc.txt is absent or says NO_STATISTICS. Setting
         # -Dutil.ExecutionStatisticsCollector.id, to any value, turns the report on.
         for folder in ("tmp", "home", "home/.tlaplus"):
@@ -404,13 +402,13 @@ def tools(private):
 
 
 def model_constants(facts, config):
-    return {**BOUNDS, **facts, **config.overrides, **config.environment}
+    return {**BOUNDS, **facts, **config.environment}
 
 
 def reachability_checks(constants):
     """The cases a run must be able to reach for a pass to mean anything, each
     under the model invariant that TLC must find broken to show it is reached."""
-    cases = {f"ReachNo{path.capitalize()}Upload": f"an upload on the {path} path" for path in constants["Paths"]}
+    cases = {f"ReachNo{kind.capitalize()}Upload": f"an upload for a {kind} run folder" for kind in constants["Paths"]}
     if constants["CheckComparesCount"]:  # code that never compares the count has no such refusal to reach
         cases["ReachNoMismatchRejected"] = "a refusal of a folder whose transcript does not match its request count"
     if constants["WriterMayReplace"]:
@@ -428,11 +426,11 @@ def rule_breaks(name, constants, java, private, work, name_trace=True):
     return broken
 
 
-def run_config(name, constants, java, private, work, name_trace=True):
+def run_config(name, constants, java, private, work):
     """Whether the rule breaks, or None if the model cannot reach a required case.
     A run where the rule holds also runs the reachability checks; a broken rule
     already has its trace."""
-    if rule_breaks(name, constants, java, private, work, name_trace):
+    if rule_breaks(name, constants, java, private, work):
         return True
     cases = reachability_checks(constants)
     for invariant, case in cases.items():
@@ -506,7 +504,7 @@ def one_folder(root, put, record_gen=1, transcript_gen=1):
 
 def linked_folder(root, put, record_gen=1, transcript_gen=1):
     """alias/record.json and alias/usage are links into real/, so both folders
-    name the same two files. The link sends bundle down the separate export."""
+    name the same two files."""
     real, alias = root / "real", root / "alias"
     put(real, record_gen, transcript_gen)
     alias.mkdir()
@@ -515,14 +513,14 @@ def linked_folder(root, put, record_gen=1, transcript_gen=1):
     return alias, real
 
 
-def linked_record_own_transcript(root, put):
-    """alias/record.json is a link to real/record.json (1 request). Each folder
-    has its own transcript: 1 exchange beside the link, 2 beside its target."""
+def linked_record_own_transcript(root, put, record_gen=1, transcript_gen=1):
+    """alias/record.json is a link to real/record.json. Each folder has its own
+    transcript: the given generation beside the record, the other one beside the link."""
     real, alias = root / "real", root / "alias"
-    put(real, 1, 2)
-    put(alias, None, 1)
+    put(real, record_gen, transcript_gen)
+    put(alias, None, 3 - transcript_gen)  # of the two generations, the one real/ does not hold
     (alias / "record.json").symlink_to(real / "record.json")
-    return alias, alias
+    return alias, real
 
 
 def record_names_another(root, put):
@@ -541,30 +539,27 @@ def record_names_another(root, put):
 
 class Case(NamedTuple):
     name: str
-    path: str         # the path bundle must take, one of ALL_PATHS
+    kind: str         # the kind of run folder, one of ALL_PATHS
     layout: Callable
     replace: tuple    # generations put in place of (record.json, usage/events.jsonl) right after validation
-    differs: bool     # the known result for the pinned files
 
 
 CASES = [
-    Case("Default path. Both files replaced right after the count check.", "default", one_folder, (2, 2), False),
-    Case("Binary fallback (non-UTF-8 locale). Transcript replaced after validation.",
-         "binary", one_folder, (None, 2), True),
-    Case("Separate export (record.json is a link). Both files replaced after validation.",
-         "separate", linked_folder, (2, 2), True),
-    Case("Separate export (record.json links into another folder). Nothing replaced.",
-         "separate", linked_record_own_transcript, (None, None), True),
-    Case("Separate export (record.json names another record). Nothing replaced.",
-         "separate", record_names_another, (None, None), True),
+    Case("Default folder. Both files replaced right after the count check.", "default", one_folder, (2, 2)),
+    Case("Non-UTF-8 locale. Transcript replaced right after the count check.", "binary", one_folder, (None, 2)),
+    Case("record.json is a link. Both files replaced right after the count check.",
+         "separate", linked_folder, (2, 2)),
+    Case("record.json links into another folder, and each folder has its own transcript. Nothing replaced.",
+         "separate", linked_record_own_transcript, (None, None)),
+    Case("The record names another record. Nothing replaced.", "separate", record_names_another, (None, None)),
 ]
 
 
-def locale_for(path):
-    """On the binary path, open text files as Latin-1, as a locale that is not
+def locale_for(kind):
+    """For the binary kind, open text files as Latin-1, as a locale that is not
     UTF-8 does (Windows without UTF-8 mode, for one). The repository's own
-    tests stand in for such a locale the same way. Other paths open as usual."""
-    if path != "binary":
+    tests stand in for such a locale the same way. Other kinds open as usual."""
+    if kind != "binary":
         return contextlib.nullcontext()
     real = Path.open
 
@@ -599,63 +594,44 @@ def repro():
 
     body, put = fixture()
     results = []
+    count_check = local_evidence._check_calls
     print("[repro] Run the real bundle and compare what it exports with what validation read.")
     for number, case in enumerate(CASES, 1):
         with tempfile.TemporaryDirectory(prefix="exported-evidence-matches-validated-run-") as temporary, \
-                locale_for(case.path):
+                locale_for(case.kind):
             target, folder = case.layout(Path(temporary).resolve(), put)
             validated = []
 
-            def watch(name, data_at):
-                """Wrap one count check: note what it validated, then let the writer in."""
-                real = getattr(local_evidence, name)
-
-                def check_then_replace(*args):
-                    calls, data = real(*args), args[data_at]
-                    validated.append((name, data["usage"]["model_requests"], len(calls),
-                                      data["configuration"]["repository"]["commit"]))
-                    put(folder, *case.replace)
-                    return calls
-
-                return mock.patch.object(local_evidence, name, check_then_replace)
+            def check_then_replace(data, events, models):
+                """The count check: note what it validated, then let the writer in."""
+                calls = count_check(data, events, models)
+                validated.append((data["usage"]["model_requests"], len(calls),
+                                  data["configuration"]["repository"]["commit"]))
+                put(folder, *case.replace)
+                return calls
 
             mismatch = f"{case.name} The fixture in check.py no longer matches the code: bundle "
             try:  # reading the documents stays in here: a document without these fields is a stale fixture too
                 untouched = exported_from(local_evidence.bundle(target, body)) if any(case.replace) else None
-                refused = None
-                with watch("_check_calls", 0), watch("check_recorded_calls", 1), mock.patch.object(
-                        local_evidence, "_read_and_validate_once",
-                        wraps=local_evidence._read_and_validate_once) as one_pass:
-                    try:
-                        document = local_evidence.bundle(target, body)
-                    except ValueError as error:  # how bundle refuses a run
-                        if not validated:
-                            raise
-                        refused = error
-                exported = None if refused is not None else exported_from(document)
+                with mock.patch.object(local_evidence, "_check_calls", check_then_replace):
+                    exported = exported_from(local_evidence.bundle(target, body))
             except Exception as error:
                 raise RuntimeError(f"{mismatch}stopped with {type(error).__name__}: {error}.") from error
         if untouched is not None and untouched != (1, "1" * 40):
             raise RuntimeError(f"{mismatch}did not export generation 1 from an untouched folder.")
-        took = ["default" if name == "_check_calls" else "binary" if one_pass.called else "separate"
-                for name, *_ in validated]
-        if took != [case.path]:
-            raise RuntimeError(f"{mismatch}validated on {took or 'no path'}, not once on the {case.path} path.")
-        _, requests, checked, revision = validated[0]
+        if len(validated) != 1:
+            raise RuntimeError(f"{mismatch}ran the count check {count(len(validated), 'time')}, not once.")
+        requests, checked, revision = validated[0]
         print(f"  {number}. {case.name}")
         print(f"     Validation read: {count(requests, 'request')}, {count(checked, 'exchange')}, "
               f"runtime revision {revision[:7]}.")
-        if refused is not None:
-            print(f"     Export refused: {refused}")
-            results.append(False)
-            continue
         results.append(exported != (checked, revision))
         print(f"     Export holds:    {count(exported[0], 'exchange')}, runtime revision {exported[1][:7]}. "
               f"{'DIFFERS from' if results[-1] else 'Matches'} what validation read.")
     differ = [str(number) for number, differs in enumerate(results, 1) if differs]
     print(f"REPRODUCED: In case{'s' if len(differ) != 1 else ''} {', '.join(differ)} the export holds a record or "
           "transcript that validation did not read." if differ
-          else "NOT REPRODUCED: Every export matches what validation read, or was refused.")
+          else "NOT REPRODUCED: Every export matches what validation read.")
     return results
 
 
@@ -663,21 +639,19 @@ class Seed(NamedTuple):
     name: str         # the readiness step removed from the copy
     file: str
     function: str
-    inside: str       # test of the `if` that holds the step, or "" for the function's own statements
-    statement: str    # first line of the step, as ast.unparse prints it
-    path: str         # the path that then exports a still folder with a mismatched count
-    layout: Callable
+    statement: str    # first line of the step, one of the function's own statements, as ast.unparse prints it
+    folders: tuple    # (kind, layout) of each still folder that the real bundle refuses and the copy exports
+    exports: int      # exchanges the copy exports from each: 2 beside the record, or 1 beside a link to it
 
 
+EVERY_KIND = (("default", one_folder), ("binary", one_folder), ("separate", linked_folder))
 SEEDS = [
-    Seed("the request count comparison in _check_calls", CHECK, "_check_calls", "",
-         f"if {COUNT_GUARD}:", "default", one_folder),
-    Seed("the default path's count check", EVIDENCE, "_read_and_validate_once", "",
-         DEFAULT_CHECK, "default", one_folder),
-    Seed("the binary fallback's readiness check", EVIDENCE, "_read_and_validate_once", "binary_readiness",
-         BINARY_CHECK, "binary", one_folder),
-    Seed("the separate export's readiness check", EVIDENCE, "bundle", "separate_export",
-         SEPARATE_CHECK, "separate", linked_folder),
+    Seed("the request count comparison in _check_calls", CHECK, "_check_calls", f"if {COUNT_GUARD}:",
+         EVERY_KIND, 2),
+    Seed("the count check in _read_and_validate_once", EVIDENCE, "_read_and_validate_once", ONE_PASS_CHECK,
+         EVERY_KIND, 2),
+    Seed("the step in _record that resolves a link", CHECK, "_record", RESOLVE_SELECTED[0],
+         (("separate", linked_record_own_transcript),), 1),
 ]
 
 
@@ -688,8 +662,7 @@ def seed_break(root, scratch, seed):
         (scratch / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / name, scratch / name)  # not copy: a read-only checkout must leave a writable copy
     function, = module_functions(scratch / seed.file, seed.function)
-    blocks = [n.body for n in branches(function, seed.inside)] if seed.inside else [function.body]
-    found = [n for block in blocks for n in block if ast.unparse(n).splitlines()[0] == seed.statement]
+    found = [n for n in function.body if ast.unparse(n).splitlines()[0] == seed.statement]
     require(len(found) == 1, f"the seed needs one `{seed.statement}` in {seed.function}; "
                              "see 'Update the check when the code changes' in SKILL.md")
     lines = (scratch / seed.file).read_text(encoding="utf-8").splitlines(keepends=True)
@@ -707,18 +680,18 @@ def load_seeded(scratch):
         return module
 
     check, evidence = load(CHECK), load(EVIDENCE)
-    for name in ("_check_calls", "_check_record_metadata", "_check_usage", "_record", "check_recorded_calls"):
+    for name in ("_check_calls", "_check_record_metadata", "_check_usage"):
         require(hasattr(check, name), f"{Path(CHECK).name}: {name} not found")
         setattr(evidence, name, getattr(check, name))
     return evidence
 
 
 def seeded_replay(scratch, seed):
-    """Run real Python on the folder a seeded break lets through: a still
+    """Run real Python on each folder a seeded break lets through: a still
     folder that an interrupted writer left with record.json generation 1
-    (model_requests 1) and usage/events.jsonl generation 2 (2 exchanges), on
-    the seed's path. True when the real bundle refuses it and the scratch
-    copy's bundle exports it."""
+    (model_requests 1) and, beside that record, usage/events.jsonl generation 2
+    (2 exchanges). True when the real bundle refuses every folder and the
+    scratch copy's bundle exports from every one the exchanges the seed names."""
     from openrsi_space.client import local_evidence
 
     seeded = load_seeded(scratch)
@@ -730,47 +703,59 @@ def seeded_replay(scratch, seed):
         try:
             return exchanges(bundle(target, body))
         except ValueError as error:  # how bundle refuses a run
-            print(f"  {who + ':':<12} bundle refused: {error}")
+            print(f"    {who + ':':<12} bundle refused: {error}")
         except Exception as error:
-            raise RuntimeError(f"{stale}: on the {seed.path} path the {who} bundle stopped with "
+            raise RuntimeError(f"{stale}: on a {kind} folder the {who} bundle stopped with "
                                f"{type(error).__name__}: {error}.") from error
 
-    with tempfile.TemporaryDirectory(prefix="exported-evidence-matches-validated-run-") as temporary, \
-            locale_for(seed.path):
-        target, _ = seed.layout(Path(temporary).resolve(), put, 1, 2)
-        if exported(local_evidence.bundle, "real code") is not None:
-            raise RuntimeError("The real bundle exported a folder whose transcript does not match its request "
-                               f"count, so the seeded replay shows nothing. {stale}.")
-        found = exported(seeded.bundle, "seeded copy")
-    if found is None:
-        return False
-    print(f"  seeded copy: bundle exported {count(found, 'exchange')} for a record.json with model_requests 1")
-    return found != 1
+    replayed = True
+    for kind, layout in seed.folders:
+        print(f"  Kind {kind}, layout {layout.__name__}: record.json counts 1 request, the transcript beside it "
+              "holds 2 exchanges.")
+        with tempfile.TemporaryDirectory(prefix="exported-evidence-matches-validated-run-") as temporary, \
+                locale_for(kind):
+            target, _ = layout(Path(temporary).resolve(), put, 1, 2)
+            if exported(local_evidence.bundle, "real code") is not None:
+                raise RuntimeError("The real bundle exported a folder whose transcript does not match its "
+                                   f"request count, so the seeded replay shows nothing. {stale}.")
+            found = exported(seeded.bundle, "seeded copy")
+        if found is not None:
+            print(f"    seeded copy: bundle exported {count(found, 'exchange')}"
+                  + ("" if found == 2 else ", so it read a transcript that is not beside the record"))
+        replayed &= found == seed.exports
+    return replayed
 
 
 def prove(facts, java, private, work, kept):
-    """0 when the real code gives every known verdict and every seeded break
-    is caught twice, 1 when one is not, 2 when a baseline run is UNREACHABLE. Caught twice: check.py
-    reads changed facts that break the unchanged-folder run in TLC (or refuses
-    the copy as OUT OF SYNC), and real Python exports the mismatched folder.
+    """0 when the rule holds for the real code in every configuration and
+    every --repro case, TLC breaks the rule on every reread control, and every
+    seeded break is caught twice; 1 when one is not; 2 when a baseline run is
+    UNREACHABLE. Caught twice: check.py reads changed facts that break the
+    unchanged-folder run in TLC (or refuses the copy as OUT OF SYNC), and real
+    Python exports a folder that the real bundle refuses.
     The seeded copies are Python this run executes, so they live in `private`, never in `work` (--out).
-    kept: `work` outlives a pass, so the traces of the known breaks can be named."""
-    print("\n[prove] Check that the current code gives the expected result in every case.")
+    kept: `work` outlives a pass, so the traces of the breaks this run expects can be named."""
+    print("\n[prove] Check that the rule holds for the current code in every case.")
     baseline = True
     for config in CONFIGS:
         print(f"[{config.name}] {config.meaning}")
-        # A break that is not the known verdict fails the run, which keeps its trace.
-        broken = run_config(f"prove-{config.name}", model_constants(facts, config), java, private, work,
-                            name_trace=kept or config.holds)
+        broken = run_config(f"prove-{config.name}", model_constants(facts, config), java, private, work)
         if broken is None:
             return 2
-        baseline &= broken != config.holds
+        baseline &= not broken
     print()
-    baseline &= repro() == [case.differs for case in CASES]
+    baseline &= not any(repro())
+    unseen = []
+    for fact, config in REREAD_CONTROLS:
+        print(f"\n[prove] Reread control: set {fact}=TRUE. The rule must break in {config.name}.")
+        if not rule_breaks(f"prove-control-{fact}", {**model_constants(facts, config), fact: True},
+                           java, private, work, name_trace=kept):
+            print("  MISSED: TLC finds no break with the reread back.")
+            unseen.append(fact)
     caught = []
     for number, seed in enumerate(SEEDS, 1):
-        print(f"\n[prove] Seeded break {number} of {len(SEEDS)}: remove {seed.name} in a copy. "
-              f"Try to export an unchanged run folder on the {seed.path} path.")
+        print(f"\n[prove] Seeded break {number} of {len(SEEDS)}: in a copy, remove {seed.name}. "
+              "Try to export unchanged run folders.")
         scratch = private / f"seeded-{number}"
         seed_break(REPO, scratch, seed)
         try:
@@ -792,14 +777,16 @@ def prove(facts, java, private, work, kept):
                     print("  MISSED: TLC finds no break on the seeded facts.")
         replayed = seeded_replay(scratch, seed)
         if not replayed:
-            print("  MISSED: the copy's bundle does not export a transcript that differs from its request count.")
+            print(f"  MISSED: the copy's bundle does not export {count(seed.exports, 'exchange')} from every "
+                  "folder that the real bundle refuses.")
         caught.append(replayed and noticed)
     missed = [str(number) for number, ok in enumerate(caught, 1) if not ok]
-    reasons = ((["The current code gives a new result. See SKILL.md."] if not baseline else [])
-               + ([f"Missed seeded break {', '.join(missed)}."] if missed else []))
+    reasons = ((["The current code breaks the rule. See SKILL.md."] if not baseline else [])
+               + ([f"The model no longer breaks on {', '.join(unseen)}."] if unseen else [])
+               + ([f"Missed seeded break{'' if len(missed) == 1 else 's'} {', '.join(missed)}."] if missed else []))
     print("\nPROVE FAILED: " + " ".join(reasons) if reasons else
-          f"\nPROVE PASSED: The expected results match, and all {len(SEEDS)} seeded breaks are caught by the check "
-          "and by real Python.")
+          f"\nPROVE PASSED: The rule holds in every case, TLC breaks it on all {len(REREAD_CONTROLS)} reread "
+          f"controls, and all {len(SEEDS)} seeded breaks are caught by the check and by real Python.")
     return 1 if reasons else 0
 
 
@@ -826,8 +813,8 @@ def main():
                       help="check what the real code exports when files change after validation, "
                            "or when the record is a link")
     mode.add_argument("--prove", action="store_true",
-                      help="check the expected results and confirm that the check and real Python both catch "
-                           "each removed readiness step")
+                      help="check that the rule holds, that the model still breaks on each reread, and that "
+                           "the check and real Python both catch each removed readiness step")
     parser.add_argument("--allow-drift", action="store_true",
                         help="run after you confirm the model still matches the changed client code")
     parser.add_argument("--out", type=Path,
@@ -845,7 +832,7 @@ def main():
     print(f"DRIFT: covered code differs from its pinned SHA-256:\n{changed}" if changed
           else "Covered files match their pinned SHA-256.")
     if args.facts:
-        print(path_report(facts))
+        print(FOLDER_REPORT)
     if changed and not args.allow_drift:
         print("Compare the code change with the model before you rerun with --allow-drift. "
               "See 'Update the check when the code changes' in SKILL.md.")

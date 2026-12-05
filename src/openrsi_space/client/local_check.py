@@ -29,9 +29,11 @@ def record_models(models):
 
 
 def _record(path, *, with_metadata=False):
-    path = path.expanduser().resolve()
+    path = path.expanduser()
     if path.is_dir():
         path = path / ('run.json' if (path / 'run.json').is_file() else 'record.json')
+    # Resolve a link before the read: the run's transcript sits beside the record itself.
+    path = path.resolve()
     document = read_json(path)
     metadata = None
     if 'record_path' in document:
@@ -40,7 +42,7 @@ def _record(path, *, with_metadata=False):
         metadata = document
         # Prefer the adjacent artifact tree so moved run folders still work.
         adjacent = path.parent / 'dungeness/runs/projects/catalyst' / document['id'] / 'record.json'
-        path = adjacent if adjacent.is_file() else Path(document['record_path'])
+        path = (adjacent if adjacent.is_file() else Path(document['record_path'])).expanduser().resolve()
         document = read_json(path)
     if metadata is not None and metadata.get('id') != document.get('data', {}).get('run_id'):
         raise ValueError('the local metadata identifies a different run')
