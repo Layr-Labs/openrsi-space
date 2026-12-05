@@ -6,7 +6,7 @@ This registry does not grant provider access or translate API protocols.
 from copy import deepcopy
 from dataclasses import dataclass
 
-REGISTRY_VERSION = 'openrsi-model-registry-20261126'
+REGISTRY_VERSION = 'openrsi-model-registry-20261204'
 
 
 @dataclass(frozen=True)
@@ -19,7 +19,10 @@ class Model:
 
 
 MODELS = (
-    Model('openai/gpt-6-astra', (('openai-chatgpt', 'gpt-6-astra'), ('openai', 'gpt-6-astra'))),
+    # Exact identity for locally metered Bedrock evidence; remote execution
+    # still uses the funded OpenRouter route and never receives AWS credentials.
+    Model('openai/gpt-6-astra', (('openai-chatgpt', 'gpt-6-astra'), ('openai', 'gpt-6-astra'),
+                               ('amazon-bedrock-runtime', 'us.openai.gpt-6-astra'))),
     Model('openai/gpt-6-sol', (('openai-chatgpt', 'gpt-6-sol'), ('openai', 'gpt-6-sol'))),
     Model('openai/gpt-5.6-sol', (('openai-chatgpt', 'gpt-5.6-sol'), ('openai', 'gpt-5.6-sol'))),
     Model('anthropic/claude-opus-5', (('claude-subscription', 'claude-opus-5'), ('anthropic', 'claude-opus-5'))),

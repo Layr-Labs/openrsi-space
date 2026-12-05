@@ -19,6 +19,31 @@ def policy():
 
 
 class ModelRegistryTests(unittest.TestCase):
+    def test_bedrock_astra_evidence_requires_exact_identity_effort_and_server_policy(self):
+        local = dict(provider='amazon-bedrock-runtime', name='us.openai.gpt-6-astra',
+                     reasoning_effort='medium')
+        remote = dict(provider='openrouter', name='openai/gpt-6-astra', reasoning_effort='medium')
+        with patch('openrsi_space.client.model_preflight.transport.fetch', return_value=json.dumps(policy())):
+            self.assertEqual(check([local], pricing_schedule()), [remote])
+        self.assertEqual(model_binding([local]), model_binding([remote]))
+        for changed in (
+            {**local, 'reasoning_effort': 'high'},
+            {**local, 'name': 'us.openai.gpt-6.2-astra'},
+            {**local, 'name': 'eu.openai.gpt-6-astra'},
+            {**local, 'provider': 'unregistered-bedrock-proxy'},
+        ):
+            self.assertNotEqual(model_binding([changed]), model_binding([remote]))
+        old_policy = policy()
+        for group in old_policy['local_evidence_models']['equivalences']:
+            group['local'] = [route for route in group['local']
+                              if route['provider'] != 'amazon-bedrock-runtime']
+        with patch('openrsi_space.client.model_preflight.transport.fetch', return_value=json.dumps(old_policy)):
+            with self.assertRaisesRegex(OpenRSIError, 'does not currently support'):
+                check([local], pricing_schedule())
+        for tokens in (1000, 272001):
+            usage = dict(input_tokens=tokens, output_tokens=100, cached_read_tokens=0, cache_write_tokens=0)
+            self.assertEqual(credits(usage, local), credits(usage, remote))
+
     def test_gpt_catalog_preflight_and_version_effort_isolation(self):
         from openrsi_space.contracts.evaluation import validate_model
         names = ('gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.1-terra',
