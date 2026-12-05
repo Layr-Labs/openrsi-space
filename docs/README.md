@@ -18,6 +18,7 @@ Eigen Labs supplies remote model access.
 | --- | --- |
 | Is this machine ready, and how do I use my login? | [Local setup](local-setup-and-testing.md) |
 | What must my harness implement? | [Build a harness](executable-harness.md) |
+| How do I select another runnable server problem? | [Problem selection](solver-guide.md#other-server-problems) |
 | How must the wrapper recover from gateway errors? | [Harness compatibility](harness-compatibility.md) |
 | Where is my submission, and what can happen next? | [Submission states](submission-states.md) |
 | What failed, and can I retry without another run? | [Troubleshooting](submission-recovery.md) |

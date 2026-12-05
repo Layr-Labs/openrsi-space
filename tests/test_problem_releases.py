@@ -54,11 +54,10 @@ class ProblemReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(OpenRSIError, "retired"):
                 request_body(harness, "https://verifier.example.test", problem_release="v0")
 
-    def test_cli_only_advertises_active_release(self):
+    def test_local_cli_only_advertises_active_release(self):
         parser, _ = build_parser()
         for command in (["problem", "show", "ecdsa.fail"],
-                        ["local", "run", "harness", "--dungeness", "runtime"],
-                        ["remote", "submit", "harness"]):
+                        ["local", "run", "harness", "--dungeness", "runtime"]):
             self.assertEqual(parser.parse_args([*command, "--problem-release", "v1"]).problem_release, "v1")
             with self.assertRaises(SystemExit):
                 parser.parse_args([*command, "--problem-release", "v2"])

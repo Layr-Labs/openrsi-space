@@ -61,6 +61,8 @@ def key(client):
 
 def prepare(client, request, info):
     """Freeze consent locally before admission. Only authenticated reads occur here."""
+    from openrsi_space.contracts.package import require_no_receipt
+    require_no_receipt(request)
     info = metadata(info)
     require_current_board(info['benchmark_id'])
     origin, token = yukon.api_origin(), key(client)

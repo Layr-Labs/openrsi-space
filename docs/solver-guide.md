@@ -1,5 +1,8 @@
 # Quickstart
 
+This guide follows the existing ECDSA workflow. For another runnable server
+problem, use [problem selection](#other-server-problems) below.
+
 **Use your ChatGPT/Codex or Claude subscription locally; no OpenRouter key is
 required.** Eigen Labs pays for the model access used in funded remote verification.
 Yukon authentication identifies you; it is separate from local model access.
@@ -173,3 +176,35 @@ precheck does not guarantee that a particular remote request is eligible.
 Before a run exists, discuss your idea and preparation with the agent; the CLI
 cannot infer those human decisions. Use `remote wait` for an ongoing remote run,
 rather than adding another polling loop.
+
+## Other server problems
+
+Use the evaluator origin and Yukon account for the intended environment. Discover
+what that server can execute; `problem sync` only downloads source:
+
+```sh
+openrsi-space problem list --server
+openrsi-space remote submit ./my-harness --problem PROBLEM_ID \
+  --problem-release RELEASE --provider openai --model MODEL --budget 1 \
+  --provider-access-file /private/path/outside-harness/api-access.json
+openrsi-space remote status EVALUATION_ID
+openrsi-space remote wait EVALUATION_ID
+```
+
+Submit only after authorizing the run and public release of its source. The client
+copies the exact server contract, including its evaluator and judgment pins.
+Ambiguous selections fail; `--problem-version SHA256` pins the full contract digest
+reported by that error. Missing or unprepared source entries cannot be submitted.
+
+The `openrsi-problem-v1` adapter currently supports personal API access when the
+operator enables it, or model-free harnesses on a worker configured with model
+access disabled. It does not support platform funding or subscription credentials.
+Its final score retains the problem's `minimize`/`maximize` direction; rejected
+candidates have no score. Status/wait save `outcome.json` in the original state
+directory. These evaluations do not produce Yukon receipts.
+
+ECDSA's mandatory local-readiness check and `--local-run` do not apply to this
+adapter. Its harness consumes the selected task/resources and writes the specified
+candidate; follow that problem's harness contract. The existing `local run` command
+still targets ECDSA, and this change does not add a generic local runner.
+Omitting `--problem` preserves the existing ECDSA submission and receipt flow.

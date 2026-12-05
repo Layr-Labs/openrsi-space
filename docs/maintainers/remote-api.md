@@ -72,6 +72,22 @@ context: {kind: yukon-solver}
 evidence_mode: remote
 ```
 
+With `remote submit --problem ID`, the client selects one exact contract from
+`GET /public/problems` (`problems`, never the source inventory). Release and full
+contract digest can disambiguate selection. It sends `[contract]` as `problem_set`
+and the package's advertised `judge` through the same `POST /evaluations`.
+Unknown adapters and stale pins fail closed. Omitting the selector retains the
+installed ECDSA request byte-for-byte.
+
+For `openrsi-problem-v1`, the server currently rejects platform funding.
+The CLI does not apply ECDSA local evidence to these personal-API/model-disabled
+runs; server authentication, source screening, model-access policy and budgets
+still apply. After validating the result's saved request bindings, status/wait
+read `GET /evaluations/ID/outcomes` and retain the scalar score, metric direction,
+validity and accounted cost in `outcome.json`. They never create a circuit judgment
+or a Yukon verification reference for this adapter. Existing cancellation, logs,
+diagnostics and artifact routes are reused. See [solver commands](../solver-guide.md#other-server-problems).
+
 The service validates its own trusted problem, pricing and policy definitions
 against the request. It independently verifies the archive digest and authorizes
 the owner and run limits. An acknowledged request returns `evaluation_id` and

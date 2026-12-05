@@ -120,11 +120,13 @@ def remote_status(state, identity):
         raise OpenRSIError('Evaluator does not match saved session')
     live = json.loads(transport.solver_fetch(client.base, f'/evaluations/{identity}', client.bearer))
     bound_result(live, session['request'], identity)
+    from openrsi_space.contracts.package import is_package
+    package = is_package(session['request'])
     result = base()
     result.update(source='remote_api', availability='live', evaluation_id=identity,
                   execution=live['status'], phase='remote',
                   note='Authenticated status bound to the saved request; candidate scores are provisional.')
-    result['completed_phases'] = ['choose', 'prepare', 'local', 'readiness']
+    result['completed_phases'] = ['choose', 'prepare'] if package else ['choose', 'prepare', 'local', 'readiness']
     progress = mapping(live.get('progress'))
     result['usage'] = usage(progress.get('usage'))
     result['budget_cap'] = number(mapping(session['request'].get('evaluation')).get('max_model_credits'))
@@ -139,6 +141,13 @@ def remote_status(state, identity):
         result['verification'] = ('valid' if live['status'] == 'completed' and live.get('valid') is True
                                   else 'invalid' if live.get('valid') is False else 'unknown')
         result['next_action'] = 'Discuss the verified outcome and usage; Yukon publication is optional.'
+        if package:
+            result['next_action'] = f'Read the saved scalar outcome with openrsi-space remote wait {identity}; Yukon receipts are unsupported.'
+            if live['status'] == 'completed':
+                graded = client.outcome(identity, live, persist=False)
+                result['metric'] = graded['metric']
+                if graded['valid']:
+                    result['final_score'] = graded['score']
         if result['verification'] != 'valid':
             result['blocker'] = 'No confirmed valid final result; inspect owner diagnostics before another run.'
             result['next_action'] = f'Inspect openrsi-space remote diagnostics {identity}.'

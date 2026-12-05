@@ -171,6 +171,19 @@ def remote_command(args, state):
         print(json.dumps(result, indent=2))
         return
     if args.operation == "submit":
+        from openrsi_space.contracts.package import is_package, require_no_receipt
+        problem = None
+        if args.problem is not None:
+            from openrsi_space.client.catalog import PublicCatalog
+            problem = PublicCatalog(client.base).problem(
+                args.problem, release=args.problem_release, version=args.problem_version)
+        elif args.problem_version is not None:
+            raise OpenRSIError("--problem-version requires --problem.")
+        package_run = is_package({"problem_set": [problem]})
+        if package_run and args.publish_to_yukon:
+            require_no_receipt({"problem_set": [problem]})
+        if package_run and args.local_run is not None:
+            raise OpenRSIError("--local-run selects ECDSA readiness evidence and does not apply to package evaluations.")
         from openrsi_space.publication import publication_choices
         publication = publication_choices({
             "harness": True, "traces": False, "license": args.source_license}, require_public=True)
@@ -199,6 +212,8 @@ def remote_command(args, state):
         from openrsi_space.contracts.accounting import evaluation_models
         require_remote_models(evaluation_models(config))
         from openrsi_space.credentials import platform_access
+        if package_run and platform_access(config):
+            raise OpenRSIError("Package evaluations currently require personal API access or a server with model access disabled; platform funding is unsupported.")
         if platform_access(config):
             if any(getattr(args, key, None) for key in ("provider_access_file", "prompt_model_token", "model_token_stdin")):
                 raise OpenRSIError("Platform-funded submissions must not include personal model credentials.")
@@ -216,15 +231,18 @@ def remote_command(args, state):
                   'key while research runs. Reconnect with remote wait if you stop this command.',
                   file=sys.stderr, flush=True)
         from openrsi_space.client.evaluations import request_body
-        from openrsi_space.client.local_check import check_submission
+        from openrsi_space.client.local_check import check_submission, request_identity
         body = request_body(Path(args.package), client.base, evaluation_overrides=overrides,
                             execution=execution, publication=publication,
-                            problem_release=args.problem_release, check_pricing=False)
-        local_check = check_submission(state, Path(args.package), body, client.base,
-                                       local_run=args.local_run)
-        print(f"Local Dungeness check: {local_check['status']}" +
-              (f" ({local_check['run_id']})" if 'run_id' in local_check else ""),
-              file=sys.stderr, flush=True)
+                            problem_release=args.problem_release, problem=problem, check_pricing=False)
+        if package_run:
+            local_check = {"status": "prepared-package", "request_identity": request_identity(body)}
+        else:
+            local_check = check_submission(state, Path(args.package), body, client.base,
+                                           local_run=args.local_run)
+            print(f"Local Dungeness check: {local_check['status']}" +
+                  (f" ({local_check['run_id']})" if 'run_id' in local_check else ""),
+                  file=sys.stderr, flush=True)
         model_access_notice(args, client, config)
         model_token = model_access_input(args)
         try:
@@ -233,6 +251,7 @@ def remote_command(args, state):
                 **({"evaluation_overrides": overrides} if overrides else {}),
                 **({"execution": execution} if execution else {}),
                 **({"problem_release": args.problem_release} if args.problem_release else {}),
+                **({"problem": problem} if problem is not None else {}),
                 publication=publication, local_check=local_check,
                 **({'auto_publication': auto_publication} if auto_publication is not None else {}))
         finally:
@@ -249,10 +268,15 @@ def remote_command(args, state):
     if args.operation == 'wait':
         from openrsi_space.client.yukon_publication import options, record, prepare
         _, session, saved = record(client, identity)
+        if args.publish_to_yukon:
+            from openrsi_space.contracts.package import require_no_receipt
+            require_no_receipt(session["request"])
         info = options(args, saved=saved)
         if info is not None:
             prepare(client, session['request'], info)
     from openrsi_space.client.yukon_publication import summary as publication_summary
+    from openrsi_space.contracts.package import is_package
+    package_run = is_package(client.session(identity)["request"])
     if args.operation == "status":
         result = client.status(identity)
         # Raw service responses may include private diagnostics.
@@ -260,7 +284,12 @@ def remote_command(args, state):
             "evaluation_id", "status", "source_digest", "evidence_mode", "trace_available",
             "reason", "error", "progress", "diagnostics",
         ) if key in result}
-        visible.update(publication_summary(client, identity))
+        if package_run:
+            visible["receipt_available"] = False
+            if result["status"] == "completed":
+                visible["evaluation"] = client.outcome(identity, result)
+        else:
+            visible.update(publication_summary(client, identity))
         print(json.dumps(visible, indent=2))
     else:
         print(f"Remote evaluation {identity}", file=sys.stderr, flush=True)
@@ -271,6 +300,15 @@ def remote_command(args, state):
                 f"Stopped waiting; the remote job continues. Resume with openrsi-space remote wait {identity} "
                 "using the same --state directory."
             ) from None
+        if package_run:
+            print(json.dumps({
+                "evaluation_id": identity, "status": "completed", **artifact,
+                "receipt_available": False,
+                "outcome": str(client.folder(identity) / "outcome.json"),
+            }, indent=2))
+            if not artifact["valid"]:
+                raise OpenRSIError("Candidate rejected; no score was awarded. Inspect remote diagnostics or remote logs.")
+            return
         publication = publication_summary(client, identity)
         if artifact.get('valid') is not True:
             print(json.dumps({'evaluation_id': identity, 'status': 'completed', 'valid': False,
