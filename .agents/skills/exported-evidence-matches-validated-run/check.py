@@ -94,11 +94,19 @@ RETURN_RECORD = "return (path, document, metadata) if with_metadata else (path, 
 RUN_FILTER = "event.get('run_id') != run_id or event.get('kind') not in KINDS"
 VALIDATE_CALLS = "calls = validate_exchanges(events, models)"
 COUNT_GUARD = "len(calls) != data['usage']['model_requests']"
+RECORD_READS = {"read_json", "open", "read_text", "read_bytes"}  # _check_record_metadata leaves these to _record
 ONCE_OPEN = "(record_path.parent / 'usage/events.jsonl').open('rb')"
 ONE_PASS_CHECK = "_check_calls(data, events, models)"
+ONCE_START = ["run_id = data['run_id']", "events, raw_size, export_size, export_error = ([], 0, 0, None)"]
+ONCE_END = [ONE_PASS_CHECK, "if export_error is not None:\n    raise export_error", "return (events, export_size)"]
+ONCE_CALLS = {"open", "readline", "len", "OpenRSIError", "_text_event", "loads", "isinstance", "get", "_project",
+              "canonical", "append", "_check_calls"}
 BUNDLE_START = ["record_path, record, check = _check_record_metadata(Path(path), body)", "data = record['data']",
                 "_check_usage(data)", "events, size = _read_and_validate_once(record_path, data, check['models'])"]
+SIZE_GUARD = "len(canonical(document)) + size + len(events) - 1 > MAX_BYTES"
 BUNDLE_END = ["document['events'] = events", "return document"]
+BUNDLE_CALLS = {"_check_record_metadata", "Path", "_check_usage", "_read_and_validate_once", "digest", "get", "len",
+                "canonical", "OpenRSIError"}
 ATTACH = ["document = bundle(local_check.get('local_run_path') or local_check['record_path'], body)",
           "raw_document = canonical(document)", "expected = hashlib.sha256(raw_document).hexdigest()"]
 
@@ -138,9 +146,19 @@ def module_functions(path, *names):
 
 
 def called(node):
-    """Name of each function or method called inside node, once per call."""
+    """Name of each function or method called inside node, once per call. None for a call of anything else."""
     return [n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None)
             for n in ast.walk(node) if isinstance(n, ast.Call)]
+
+
+def returns(node):
+    """How many `return` statements node holds."""
+    return sum(isinstance(n, ast.Return) for n in ast.walk(node))
+
+
+def raises_only(node):
+    """Whether an `if` does nothing but raise, with no `else`."""
+    return len(node.body) == 1 and isinstance(node.body[0], ast.Raise) and not node.orelse
 
 
 def statements(body):
@@ -177,15 +195,17 @@ def validation_compares_count(path):
             and called(record).count("read_json") == 2 and assigned(record, "path") == 4
             and record_steps[-1] == RETURN_RECORD,
             "_record no longer resolves a link before each read of a record and returns the path it read")
-    metadata_steps = statements(check_record_metadata.body)
-    require(READ_RECORD in metadata_steps and called(check_record_metadata).count("_record") == 1
-            and metadata_steps[-1] == "return (path, record, check)",
-            "_check_record_metadata no longer reads record.json once and returns that record and its path")
+    metadata_steps, metadata_calls = statements(check_record_metadata.body), called(check_record_metadata)
+    require(READ_RECORD in metadata_steps and metadata_calls.count("_record") == 1
+            and not RECORD_READS & set(metadata_calls)
+            and assigned(check_record_metadata, "path") == 1 and assigned(check_record_metadata, "record") == 1
+            and metadata_steps[-1] == "return (path, record, check)" and returns(check_record_metadata) == 1,
+            "_check_record_metadata no longer reads record.json once, through _record, and returns that record "
+            "and its path")
     check_steps = statements(check_calls.body)
     require(check_steps[0] == VALIDATE_CALLS and check_steps[-1] == "return calls",
             "_check_calls no longer validates the exchanges it is given and returns them")
-    count_guards = [n for n in branches(check_calls, COUNT_GUARD)
-                    if len(n.body) == 1 and isinstance(n.body[0], ast.Raise)]
+    count_guards = [n for n in branches(check_calls, COUNT_GUARD) if raises_only(n)]
     count_reads = [n for n in ast.walk(check_calls) if isinstance(n, ast.Call) and ast.unparse(n) == "len(calls)"]
     if count_guards and len(count_reads) == 1:
         return True
@@ -202,19 +222,24 @@ def require_export_shape(path):
     once_steps, once_calls = statements(read_once.body), called(read_once)
     require(opened(read_once) == [ONCE_OPEN] and once_calls.count("open") == 1 and RUN_FILTER in tests(read_once),
             "_read_and_validate_once no longer reads this run's events from usage/events.jsonl once, as bytes")
-    # The function must end: the count check, the export error, the return.
-    require(len(once_steps) >= 3 and once_steps[-3] == ONE_PASS_CHECK
-            and once_steps[-1] == "return (events, export_size)"
+    # Its six statements: two that set up, the pass, the count check, the export error, the one return.
+    # Nothing between the count check and the return can change the events, and no call is one the pass lacks today.
+    require(len(once_steps) == 6 and once_steps[:2] == ONCE_START
+            and once_steps[2].splitlines()[0] == f"with {ONCE_OPEN} as stream:" and once_steps[3:] == ONCE_END
+            and returns(read_once) == 1 and set(once_calls) == ONCE_CALLS
             and once_calls.count("_check_calls") == 1 and assigned(read_once, "events") == 1,
-            "_read_and_validate_once no longer checks and returns the events it read")
+            "_read_and_validate_once no longer checks and returns the events it read, with no other call or return")
 
-    # bundle: read the record, run the one pass, build the document from both. Nothing else.
+    # bundle: read the record, run the one pass, build the document from both, refuse one too large. Nothing else.
     bundle_steps, bundle_calls = statements(bundle.body), called(bundle)
     require(bundle_steps[:len(BUNDLE_START)] == BUNDLE_START and bundle_steps[-len(BUNDLE_END):] == BUNDLE_END
             and len(bundle_steps) == len(BUNDLE_START) + 2 + len(BUNDLE_END)  # the document and its size limit
+            and isinstance(bundle.body[5], ast.If) and ast.unparse(bundle.body[5].test) == SIZE_GUARD
+            and raises_only(bundle.body[5]) and returns(bundle) == 1 and set(bundle_calls) == BUNDLE_CALLS
             and all(bundle_calls.count(name) == 1 for name in ("_check_record_metadata", "_read_and_validate_once"))
             and assigned(bundle, "record") == 1 and assigned(bundle, "events") == 1,
-            "bundle no longer reads the record once, runs one pass over the transcript, and returns the document")
+            "bundle no longer reads the record once, runs one pass over the transcript, and returns the document, "
+            "with no other call or return")
     documents = [n.value for n in bundle.body
                  if isinstance(n, ast.Assign) and len(n.targets) == 1 and ast.unparse(n.targets[0]) == "document"]
     require(len(documents) == 1 and assigned(bundle, "document") == 1 and isinstance(documents[0], ast.Dict)

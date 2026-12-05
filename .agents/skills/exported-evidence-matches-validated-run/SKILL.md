@@ -68,10 +68,12 @@ The three reread facts have one known shape each, the code as it is today, and i
 `check.py` also stops with `OUT OF SYNC` if a step the model takes as given is gone:
 
 - `_record` resolves a link before each read of a record and returns the path it read (`local_check.py:36-37`, `:45-46`, `:49`), so the transcript beside that path is the record's own.
-- `_check_record_metadata` reads `record.json` once and returns that record and its path (`:97`, `:145`).
+- `_check_record_metadata` reads `record.json` once, through `_record` and with no read of its own, assigns `path` and `record` once, and has one `return`, of that record and its path (`:97`, `:145`).
 - `_check_calls` validates the exchanges it is given and returns them (`:84`, `:87`).
 - The one pass keeps only this run's events (`local_evidence.py:70`).
-- `bundle` has the eight statements it has today: read the record, check its usage, run the one pass, build one document from literal keys with `run_id` and `models` from `check`, check its size, add the events, return it (`:98-110`).
+- `_read_and_validate_once` has the six statements it has today: two that set up, the pass over the open transcript, the count check, an `if` that only raises the export error, and its one `return`, of the events the count check saw (`:52-94`).
+- `bundle` has the eight statements it has today: read the record, check its usage, run the one pass, build one document from literal keys with `run_id` and `models` from `check`, check its size in an `if` that only raises, add the events, and return it in its one `return` (`:98-110`).
+- `_read_and_validate_once` and `bundle` call only the names they call today (`ONCE_CALLS` and `BUNDLE_CALLS` in `check.py`), so no helper can read a run file again.
 - `attach` uploads the document `bundle` returns, under the SHA-256 of that document (`:130-133`, `:145`).
 
 `--facts` also prints, in plain words, what the one pass does with each kind of run folder.
@@ -121,7 +123,7 @@ Read the `.out` trace file the report names for each broken rule. It lists the s
 ## Update the check when the code changes
 
 1. `check.py` stops with `DRIFT`. Read the changed code. Map each changed step to the model action that cites it.
-2. If a code fact changed meaning, update `read_facts` in `check.py`, and keep each fact tied to exact shapes in the code. If `check.py` says `OUT OF SYNC`, a step the model relies on moved or is gone: change the model, not the check.
+2. If a code fact changed meaning, update `read_facts` in `check.py`, and keep each fact tied to exact shapes in the code. If `check.py` says `OUT OF SYNC`, a step the model relies on moved or is gone: change the model, not the check. The one exception is a new call in `_read_and_validate_once` or `bundle` that reads no run file: add its name to `ONCE_CALLS` or `BUNDLE_CALLS`.
 3. Run `check.py --allow-drift` and `check.py --prove --allow-drift`. `--prove` passes only if the rule holds for the real code in every configuration and every `--repro` case, TLC breaks the rule on every reread control, and each seeded break is caught twice.
 4. Move the pins forward only after you confirm that the model describes the new code: put each covered file's new SHA-256 (`shasum -a 256 FILE`) in `COVERED_FILES` in `check.py` and in the table below. Update the line numbers here and in `ExportedEvidenceMatchesValidatedRun.tla`.
 
@@ -169,7 +171,7 @@ With that code `concurrent-update` broke after 100 distinct states (a 7-state tr
 
 | File in openrsi-space | Pinned SHA-256 | Covered |
 | --- | --- | --- |
-| `src/openrsi_space/client/local_evidence.py` | `2170be6f3ed2d95a9cc1e349ed4dd0d95bdf48ca8cb117aa9e3673762cb66622` | `bundle`, `_read_and_validate_once`, `attach` (calls `bundle`, uploads the document under its SHA-256) |
+| `src/openrsi_space/client/local_evidence.py` | `2170be6f3ed2d95a9cc1e349ed4dd0d95bdf48ca8cb117aa9e3673762cb66622` | `bundle`, `_read_and_validate_once`, `_text_event` (parses each line the one pass reads; `check.py` reads no shape from it, so the pin alone covers it), `attach` (calls `bundle`, uploads the document under its SHA-256) |
 | `src/openrsi_space/client/local_check.py` | `fd6999ae74622b35ffac047b0f1f5c1a358a594a8879ff575dc4c14207bfe130` | `_check_record_metadata`, `_record`, `_check_calls` |
 
 Bounds: 2 generations of each file, any starting mix of them, one `bundle` call on a run folder of any one of the three kinds, each file replaced at most once while it runs.
