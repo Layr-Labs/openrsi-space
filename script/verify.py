@@ -33,6 +33,11 @@ POLICIES = {
         "max_archive_bytes": 4 * 1024 * 1024}),
 }
 ROUTES = dict(POLICIES.values())
+# The tests that hold the evidence export to one read of each run file, and the last commit on main
+# whose export still read them twice.
+EXPORT_TESTS = ("test_carriage_returns_do_not_reopen_the_log",
+                "test_non_utf8_locale_exports_the_validated_log_after_replacement")
+REREAD_COMMIT = "2eb2e7367f4e0213b730708867577c8147fe57fd"
 COMMANDS = []
 
 
@@ -186,7 +191,17 @@ def remote_policies(ctx):
            f"public policy commands sent unexpected requests: {ctx.server.hits}")
 
 
-DRIVE = (installed_wheel, local_cli, harness_build, remote_policies)
+def evidence_export(ctx):
+    """The checkout's one-read export tests, run on the installed package instead of src/."""
+    done = run(ctx.python, "-B", "-m", "unittest",
+               *(f"test_local_evidence.EvidenceExportTests.{test}" for test in EXPORT_TESTS),
+               cwd=ROOT / "tests", env=ctx.env)
+    failed = sorted(set(re.findall(r"^FAIL: (\w+)", done.stderr, re.MULTILINE)))
+    expect(not failed, "evidence export tests failed: " + ", ".join(failed))
+    passed(done)
+
+
+DRIVE = (installed_wheel, local_cli, harness_build, remote_policies, evidence_export)
 
 
 def faults(ctx):
@@ -198,6 +213,9 @@ def faults(ctx):
     broken = json.loads(good)
     broken["execution"]["entrypoint"] = []
     link = ctx.harness / "escape"
+    export = ctx.package / "client/local_evidence.py"
+    one_read = export.read_bytes()
+    reread = passed(run("git", "show", f"{REREAD_COMMIT}:src/openrsi_space/client/local_evidence.py")).encode()
 
     def answer(reply):
         return lambda: setattr(ctx.server, "answer", reply)
@@ -214,6 +232,8 @@ def faults(ctx):
          harness_build, "openrsi-space: entrypoint must be a nonempty command argument list."),
         ("symlink-outside-harness", lambda: link.symlink_to(ctx.scratch / "home"), link.unlink,
          harness_build, "openrsi-space: Package symlinks are unsupported: escape"),
+        ("export-rereads-run-files", lambda: export.write_bytes(reread), lambda: export.write_bytes(one_read),
+         evidence_export, "evidence export tests failed: " + ", ".join(EXPORT_TESTS)),
     )
 
 

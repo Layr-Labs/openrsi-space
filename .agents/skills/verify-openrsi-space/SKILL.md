@@ -11,7 +11,7 @@ description: Drive the installed openrsi-space CLI the way a solver does (local 
 
 - `make verify` runs the repository checks, then installs and drives the CLI. `verify: PASSED` and exit 0 mean every step held. Under a minute on a warm uv cache.
 - `make verify PROVE=1` does the same, then seeds each fault below and requires the loop to turn red.
-- Needs Python 3.11 or 3.12, `uv`, git, a POSIX system, and network access for locked dependencies and the pinned problem sources.
+- Needs Python 3.11 or 3.12, `uv`, git, a POSIX system, and network access for locked dependencies and the pinned problem sources. `PROVE=1` also needs a clone with history back to commit `2eb2e736`; a shallow clone fails at `git show` before any fault is seeded.
 - Nothing to tear down by hand: the script stops its loopback server and removes its scratch directory on exit, pass or fail.
 
 ## Doctor
@@ -20,7 +20,7 @@ description: Drive the installed openrsi-space CLI the way a solver does (local 
 
 ## Drive
 
-Each step is a function in `script/verify.py`; its name appears in the output and in the evidence. The CLI runs from the scratch install with only `PATH`, `HOME`, `TMPDIR` and `OPENRSI_EVALUATOR_URL` set, so no source tree, login or token reaches it.
+Each step is a function in `script/verify.py`; its name appears in the output and in the evidence. The CLI runs from the scratch install with only `PATH`, `HOME`, `TMPDIR` and `OPENRSI_EVALUATOR_URL` set, so no source tree, login or token reaches it. `evidence_export` is the one step that reads the checkout: it takes two tests from `tests/` and imports `openrsi_space` from the scratch install, never from `src/`.
 
 | Step | Commands | Must hold |
 |---|---|---|
@@ -30,6 +30,7 @@ Each step is a function in `script/verify.py`; its name appears in the output an
 | `local_cli` | `openrsi-space --version`, `problem list`, `journey status --json`, `journey list --json`, `harness create verify-loop --executable --output DIR` | Version matches `pyproject.toml`; `ecdsa.fail` is listed; journey reports no records and writes nothing; the starter exists |
 | `harness_build` | `openrsi-space harness build DIR` | Prints a `local-build` record and saves the same record and `source.zip` under `--state` |
 | `remote_policies` | `openrsi-space remote funding-policy`, `remote build-policy`, `remote limits DIR` | Each prints the policy the loopback evaluator served; `limits` counts the harness files; exactly three requests, none with `Authorization` |
+| `evidence_export` | `venv/bin/python -B -m unittest` on `test_carriage_returns_do_not_reopen_the_log` and `test_non_utf8_locale_exports_the_validated_log_after_replacement`, from `tests/` | The installed evidence export opens each run file once and exports the log that validation read |
 
 ## Seeded faults
 
@@ -42,6 +43,9 @@ Each step is a function in `script/verify.py`; its name appears in the output an
 | `remote-policy-malformed` | Evaluator answers an unknown protocol | `remote_policies` | `openrsi-space: Evaluator returned an invalid funding policy.` |
 | `harness-execution-rejected` | Empty `execution.entrypoint` in `harness.json` | `harness_build` | `openrsi-space: entrypoint must be a nonempty command argument list.` |
 | `symlink-outside-harness` | Symlink in the harness pointing outside it | `harness_build` | `openrsi-space: Package symlinks are unsupported: escape` |
+| `export-rereads-run-files` | Replace the installed `client/local_evidence.py` with the file from commit `2eb2e736`, whose export read the run files a second time | `evidence_export` | `evidence export tests failed: test_carriage_returns_do_not_reopen_the_log, test_non_utf8_locale_exports_the_validated_log_after_replacement` |
+
+`evidence_export` builds its own last line from the names of the tests that failed, so the diagnostic names both tests; the other steps take the last line the command printed.
 
 To add a fault, add one row to `faults()` (name, seed, undo, step, exact last line), run `make verify PROVE=1`, and add it to this table.
 
@@ -66,4 +70,5 @@ The script removes everything it creates except `.verify/`. It builds no Docker 
 - macOS keeps `TMPDIR` behind the `/var` symlink and source capture refuses a symlinked ancestor. `script/verify.py` resolves `TMPDIR` for itself; plain `make check` needs `TMPDIR=$(cd "$TMPDIR" && pwd -P) make check`.
 - The remote commands take no URL flag. They read `OPENRSI_EVALUATOR_URL`, and plain HTTP is accepted only for loopback hosts.
 - The protocol names in `POLICIES` are copied from `src/openrsi_space/compatibility.py`. A protocol change turns `remote_policies` red until both match.
+- `EXPORT_TESTS` and `REREAD_COMMIT` in `script/verify.py` name two tests in `tests/test_local_evidence.py` and the last commit on `main` before the one-read export. Renaming a test turns `evidence_export` red until the names match. The old file imports `_record`, `check_recorded_calls` and `validate_exchanges`; removing one makes the seeded tests error instead of fail, and the fault reports `NOT CAUGHT` until it is reseeded.
 - Keep this skill and the map current with `/maintain-verification-skill`.
