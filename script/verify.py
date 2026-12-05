@@ -33,11 +33,17 @@ POLICIES = {
         "max_archive_bytes": 4 * 1024 * 1024}),
 }
 ROUTES = dict(POLICIES.values())
-# The tests that hold the evidence export to one read of each run file, and the last commit on main
-# whose export still read them twice.
+# The tests that hold the evidence export to one read of each run file, the line in the installed
+# client/local_evidence.py that validates what was read, and the fault seeded after it: a second
+# read of the log, as text in the locale's encoding, whose events replace the validated ones.
 EXPORT_TESTS = ("test_carriage_returns_do_not_reopen_the_log",
                 "test_non_utf8_locale_exports_the_validated_log_after_replacement")
-REREAD_COMMIT = "2eb2e7367f4e0213b730708867577c8147fe57fd"
+VALIDATED = b"    _check_calls(data, events, models)\n"
+REREAD = VALIDATED + b"""\
+    with (record_path.parent / 'usage/events.jsonl').open() as stream:
+        events = [_project(event) for event in map(json.loads, stream)
+                  if event.get('run_id') == data['run_id'] and event.get('kind') in KINDS]
+"""
 COMMANDS = []
 
 
@@ -215,7 +221,9 @@ def faults(ctx):
     link = ctx.harness / "escape"
     export = ctx.package / "client/local_evidence.py"
     one_read = export.read_bytes()
-    reread = passed(run("git", "show", f"{REREAD_COMMIT}:src/openrsi_space/client/local_evidence.py")).encode()
+    expect(one_read.count(VALIDATED) == 1,
+           "client/local_evidence.py must call _check_calls(data, events, models) exactly once to seed the reread")
+    reread = one_read.replace(VALIDATED, REREAD)
 
     def answer(reply):
         return lambda: setattr(ctx.server, "answer", reply)
