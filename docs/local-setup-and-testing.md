@@ -76,7 +76,7 @@ not switch to one without the solver's authorization.
 | Your access | Harness client | Local provider | Credential option |
 | --- | --- | --- | --- |
 | ChatGPT subscription | Codex / Responses | `openai-chatgpt` | `--codex-auth-file` |
-| Claude subscription | Claude Code / Messages | `claude-subscription` | `--provider-access-file` |
+| Claude subscription | Claude Code / Messages | `claude-subscription` | Saved Claude login (automatic); `--provider-access-file` overrides |
 
 No personal OpenRouter key is needed for these local routes. A subscription is
 not a universal API credential: use its matching client and the setup below.
@@ -108,30 +108,51 @@ and `--codex-auth-file`; its default path is `~/.codex/auth.json`. For a custom
 
 ### Claude subscription with a Claude Code harness
 
-```sh
-claude auth status
-```
+A working Claude Code session does not establish which access route it uses.
+An AWS SSO/Bedrock session is different from a Claude subscription login; a label
+such as “managed key” is not proof of an exportable API key or subscription token.
+Do not declare subscription access unavailable just because the current session
+uses another route or the private access map is missing.
 
-If Claude Code is missing, install its official CLI. If signed out, run
-`claude auth login` and let the human complete subscription sign-in.
+1. Run `claude auth status` on the solver's machine. Inspect the active provider
+   and authentication method, not just the successful exit status. If Claude Code
+   is missing, install its official CLI.
+2. If the human selected their Claude subscription but that login is missing,
+   expired, or the current session uses another provider, run `claude auth login`
+   and have the human complete **Claude account/subscription** sign-in. Do not
+   choose Console/API billing (`--console`) or AWS/Bedrock for this route. Explain
+   before switching an existing login. If provider settings force Bedrock, use
+   a separate shell/configuration for this test; do not erase the user's working
+   AWS setup or override organization-managed restrictions. Then repeat
+   `claude auth status` in that same configuration. See the
+   [Claude authentication guide](https://code.claude.com/docs/en/authentication).
+3. Select `claude-subscription` and the exact Claude model. For a Claude-only run,
+   OpenRSI reads the existing Claude login automatically; no helper script or
+   manually created access map is needed. It passes only the access token and
+   actual expiry to the local gateway, then removes its temporary credential files.
+   It does not change the login, refresh tokens, or switch to API billing.
+4. Continue with preparation below. The harness must use Claude Code with the
+   assigned Messages gateway. An explicit `--provider-access-file` takes precedence
+   if supplied; ensembles still need an explicit map covering all providers.
+   See [credential handoff](model-access.md#prepare-access-from-a-local-claude-code-login)
+   for custom login locations.
+5. In the first authorized local test, confirm a model response **and settled
+   gateway usage** before claiming access works end to end. `auth status`, a token
+   count or `--prepare-only` alone does not prove inference access. Do not add an
+   unapproved paid probe; any probe consumes the authorized testing allowance.
+   If it fails, report the exact route, stage, safe error code and request ID.
 
-Then execute the existing
-[private access-map helper](model-access.md#prepare-access-from-a-local-claude-code-login)
-with authorization. This is a required setup step, not something the human must
-design: for the supported Linux file-based login it copies only the access token
-and expiry into a private map, without displaying credentials or copying refresh
-tokens. It does not apply to other credential-store formats; report those explicitly
-instead of inventing an expiry or exporting browser credentials.
-
-**Ready when:** the private map exists and the harness uses Claude Code with the
-assigned Messages gateway. Use local provider `claude-subscription` and
-`--provider-access-file "$HOME/.config/openrsi-space/claude-local-access.json"`.
-An existing Claude login is not imported automatically. Remove the temporary map
-after testing, preserving the original login.
+The original working sequence was subscription sign-in → private map → local
+`claude-subscription/claude-opus-5-5` → funded remote target
+`openrouter/anthropic/claude-opus-5.5`. The local test used an authorized $20 cap
+and 600 seconds; these are that test's settings, not required defaults. No Bedrock
+or IAM change was needed. Recheck the current model pair and limits before remote
+submission. The client now performs that credential conversion internally; the
+original login remains unchanged.
 
 ### API access explicitly selected by the human
 
-Use the [supported provider table](model-access.md#implemented-providers-and-hosted-permission)
+Use the [supported provider table](model-access.md#choose-local-model-access)
 and its recipe. Confirm the harness supports that API protocol and the local model
 has an eligible remote equivalent. Supply the key through the documented private
 input, such as `--provider-token-env MODEL_API_KEY`; never put its value in a command
@@ -162,7 +183,8 @@ this inexpensive check; do not change evidence from an earlier run.
 ## 5. Start the authorized local test
 
 Announce **Testing locally**, the selected model and the cap. Run the same local
-command without `--prepare-only`, adding **one** credential option from step 3.
+command without `--prepare-only`, using the credential option from step 3.
+For a Claude-only subscription run, omit it to use the existing login automatically.
 Use the remaining authorized budget across attempts. Subscription usage consumes
 plan allowance and is measured in normalized model credits, not a cash purchase.
 
