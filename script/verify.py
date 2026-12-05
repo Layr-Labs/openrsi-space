@@ -1,0 +1,293 @@
+"""Drive the installed openrsi-space CLI the way a solver does and keep the evidence.
+
+`make verify` runs the repository checks, then drives a freshly installed wheel against a loopback
+evaluator; PROVE=1 also seeds each fault. Read .agents/skills/verify-openrsi-space/SKILL.md.
+"""
+import argparse
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+EVIDENCE = ROOT / ".verify/evidence.json"
+# `remote` operation: the route it reads and what the loopback evaluator serves there.
+POLICIES = {
+    "funding-policy": ("/public/funding-policy", {"protocol": "catalyst-funding-policy-v1", "providers": []}),
+    "build-policy": ("/public/build-policy", {
+        "protocol": "catalyst-build-dependency-policy-v1", "version": "verify-1", "digest": "a" * 64,
+        "operator_override": False, "enabled_profiles": ["python"],
+        "rules": [{"host": "pypi.org", "include_subdomains": False}]}),
+    "limits": ("/public/submission-policy", {
+        "protocol": "catalyst-submission-policy-v1", "max_expanded_source_bytes": 8 * 1024 * 1024,
+        "max_archive_bytes": 4 * 1024 * 1024}),
+}
+ROUTES = dict(POLICIES.values())
+COMMANDS = []
+
+
+class Red(Exception):
+    """A check failed; the message is its diagnostic."""
+
+
+def run(*argv, cwd=ROOT, env=None):
+    argv = [str(part) for part in argv]
+    started = time.monotonic()
+    done = subprocess.run(argv, cwd=cwd, env=env, check=False, capture_output=True, encoding="utf-8", errors="replace")
+    COMMANDS.append({"argv": argv, "exit": done.returncode, "seconds": round(time.monotonic() - started, 2)})
+    return done
+
+
+def passed(done):
+    """Return stdout, or raise Red with the last line the command printed."""
+    if done.returncode:
+        raise Red((done.stderr.strip() or done.stdout.strip() or f"exit {done.returncode}").splitlines()[-1])
+    return done.stdout
+
+
+def expect(condition, message):
+    if not condition:
+        raise Red(message)
+
+
+def doctor():
+    """Read-only: is this checkout worth driving? Returns git status to compare after the run."""
+    status = run("git", "status", "--porcelain")
+    problems = [message for bad, message in (
+        (sys.version_info < (3, 11), "Python 3.11 or newer is required"),
+        (shutil.which("uv") is None, "uv is not installed"),
+        (status.returncode != 0, "this is not a git checkout"),
+        (run("git", "check-ignore", "-q", EVIDENCE).returncode != 0, ".verify/ is not gitignored"),
+    ) if bad]
+    expect(not problems, "doctor: " + "; ".join(problems))
+    uv = passed(run("uv", "--version")).strip()
+    print(f"doctor: Python {platform.python_version()}, {uv}, .verify/ ignored, "
+          f"checkout {'dirty' if status.stdout else 'clean'}", flush=True)
+    return status.stdout, uv
+
+
+class Evaluator(BaseHTTPRequestHandler):
+    """Loopback evaluator for the public policy routes; a fault sets `answer` for every reply."""
+
+    def do_GET(self):
+        self.server.hits.append({"path": self.path, "authorization": "Authorization" in self.headers})
+        status, document = self.server.answer or ((200, ROUTES[self.path]) if self.path in ROUTES else (404, {}))
+        body = json.dumps(document).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def start(scratch, evidence):
+    """Scratch paths, the loopback evaluator and the solver's environment for one run."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Evaluator)
+    server.hits, server.answer = [], None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for folder in ("bin", "home", "tmp", "work"):
+        (scratch / folder).mkdir()
+    # Docker is the one boundary not crossed: this stand-in answers every call with an image ID.
+    docker = scratch / "bin/docker"
+    docker.write_text("#!/bin/sh\necho sha256:" + "0" * 64 + "\n")
+    docker.chmod(0o755)
+    venv, work = scratch / "venv", scratch / "work"
+    return SimpleNamespace(
+        scratch=scratch, evidence=evidence, server=server, venv=venv, python=venv / "bin/python",
+        cli=venv / "bin/openrsi-space", work=work, state=work / "state", harness=work / "harness",
+        # No source tree, login or token reaches the installed CLI.
+        env={"PATH": f"{docker.parent}{os.pathsep}{os.environ['PATH']}", "HOME": str(scratch / "home"),
+             "TMPDIR": str(scratch / "tmp"), "OPENRSI_EVALUATOR_URL": f"http://127.0.0.1:{server.server_port}"})
+
+
+def cli(ctx, *args):
+    return passed(run(ctx.cli, "--state", ctx.state, *args, cwd=ctx.work, env=ctx.env))
+
+
+def repository_checks(ctx):
+    done = run(sys.executable, ROOT / "script/check.py")
+    (EVIDENCE.parent / "check.log").write_text(done.stdout + done.stderr)
+    summary = re.search(r"^Ran (\d+) tests? in .*\n\n(.+)$", done.stderr, re.MULTILINE)
+    ctx.evidence["tests"] = {"ran": int(summary[1]), "result": summary[2]} if summary else None
+    passed(done)
+
+
+def install(ctx):
+    """Build a wheel from a copy of src/ and install it, with locked dependencies, in a scratch venv."""
+    source = ctx.scratch / "source"
+    shutil.copytree(ROOT / "src", source / "src",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.py[co]", "*.egg-info"))
+    shutil.copy2(ROOT / "pyproject.toml", source)
+    passed(run("uv", "build", "--wheel", "--out-dir", ctx.scratch / "dist", cwd=source))
+    requirements = ctx.scratch / "requirements.txt"
+    passed(run("uv", "export", "--locked", "--no-emit-project", "--output-file", requirements))
+    passed(run("uv", "venv", "--python", sys.executable, ctx.venv))
+    passed(run("uv", "pip", "install", "--python", ctx.python, "-r", requirements,
+               *(ctx.scratch / "dist").glob("*.whl")))
+    ctx.package = next(ctx.venv.glob("lib/python*/site-packages/openrsi_space"))
+
+
+def installed_wheel(ctx):
+    """The repository's installed-wheel check on this install; check.py already compared file hashes."""
+    hashes = ctx.scratch / "no-hashes.json"
+    hashes.write_text("{}")
+    passed(run(ctx.python, "-I", ROOT / "script/check_installed.py", hashes, cwd=ctx.work, env=ctx.env))
+
+
+def local_cli(ctx):
+    for stale in (ctx.harness, ctx.state):
+        shutil.rmtree(stale, ignore_errors=True)
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    expect(cli(ctx, "--version").strip() == f"openrsi-space {version}", "--version does not match pyproject.toml")
+    expect("ecdsa.fail" in {problem["id"] for problem in json.loads(cli(ctx, "problem", "list"))},
+           "problem list does not show ecdsa.fail")
+    expect(json.loads(cli(ctx, "journey", "status", "--json"))["availability"] == "no_records",
+           "journey status found records in an empty workspace")
+    expect(json.loads(cli(ctx, "journey", "list", "--json"))["harnesses"] == [],
+           "journey list found harnesses in an empty workspace")
+    expect(not ctx.state.exists(), "a read-only journey command created the state directory")
+    created = cli(ctx, "harness", "create", "verify-loop", "--executable", "--output", ctx.harness)
+    execution = json.loads((ctx.harness / "harness.json").read_text())["execution"]
+    expect(created.strip() == str(ctx.harness) and execution["interface"] == "openrsi-exec-v1"
+           and (ctx.harness / execution["dockerfile"]).is_file() and (ctx.harness / "agent.py").is_file(),
+           "harness create did not write an executable starter where it said")
+
+
+def harness_build(ctx):
+    built = json.loads(cli(ctx, "harness", "build", ctx.harness))
+    record = ctx.state / "builds" / built["id"]
+    expect(built["evidence"] == "local-build" and built["harness"]["id"] == "verify-loop"
+           and json.loads((record / "build.json").read_text()) == built and (record / "source.zip").is_file(),
+           "harness build did not record the build it printed")
+
+
+def remote_policies(ctx):
+    ctx.server.hits.clear()
+    for operation, (_, document) in POLICIES.items():
+        shown = json.loads(cli(ctx, "remote", operation, *([ctx.harness] if operation == "limits" else [])))
+        expect(all(shown.get(key) == value for key, value in document.items()),
+               f"remote {operation} did not print the served policy")
+    files = sum(path.is_file() for path in ctx.harness.rglob("*"))
+    expect(shown.get("within_size_limits") is True and shown["local_source"]["file_count"] == files,
+           "remote limits did not measure the local harness")
+    expect(ctx.server.hits == [{"path": route, "authorization": False} for route in ROUTES],
+           f"public policy commands sent unexpected requests: {ctx.server.hits}")
+
+
+DRIVE = (installed_wheel, local_cli, harness_build, remote_policies)
+
+
+def faults(ctx):
+    """Each row: name, seed, undo, the drive step that must turn red, and its exact last line."""
+    paper = min(ctx.package.glob("problem-set/ecdsa-fail/knowledge-base/bundled/*.pdf"))
+    dropped = ctx.scratch / "dropped.pdf"
+    manifest = ctx.harness / "harness.json"
+    good = manifest.read_text()
+    broken = json.loads(good)
+    broken["execution"]["entrypoint"] = []
+    link = ctx.harness / "escape"
+
+    def answer(reply):
+        return lambda: setattr(ctx.server, "answer", reply)
+
+    return (
+        ("bundled-paper-missing", lambda: paper.rename(dropped), lambda: dropped.rename(paper),
+         installed_wheel, "AssertionError: Unexpected paper download"),
+        ("remote-policy-bad-status", answer((503, {})), answer(None),
+         remote_policies, "openrsi-space: Evaluator returned HTTP 503"),
+        ("remote-policy-malformed", answer((200, {"protocol": "unknown"})), answer(None),
+         remote_policies, "openrsi-space: Evaluator returned an invalid funding policy."),
+        ("harness-execution-rejected", lambda: manifest.write_text(json.dumps(broken)),
+         lambda: manifest.write_text(good),
+         harness_build, "openrsi-space: entrypoint must be a nonempty command argument list."),
+        ("symlink-outside-harness", lambda: link.symlink_to(ctx.scratch / "home"), link.unlink,
+         harness_build, "openrsi-space: Package symlinks are unsupported: escape"),
+    )
+
+
+def prove(ctx):
+    """Seed each fault in the scratch install; its step must fail with the exact diagnostic."""
+    results = {}
+    for name, seed, undo, step, expected in faults(ctx):
+        seed()
+        try:
+            step(ctx)
+            diagnostic = "the loop stayed green"
+        except Red as red:
+            diagnostic = str(red)
+        finally:
+            undo()
+        results[name] = {"turned_red": diagnostic == expected, "diagnostic": diagnostic}
+        print(f"prove: {name}: {'turned red' if diagnostic == expected else 'NOT CAUGHT'}: {diagnostic}", flush=True)
+    caught = sum(result["turned_red"] for result in results.values())
+    print(f"prove: {caught} of {len(results)} faults caught", flush=True)
+    return results, caught == len(results)
+
+
+def verify(ctx, proving):
+    for step in (repository_checks, install, *DRIVE):
+        print(f"verify: {step.__name__.replace('_', ' ')} ...", flush=True)
+        step(ctx)
+        ctx.evidence["drive"][step.__name__] = "passed"
+    ctx.evidence["loopback"] = list(ctx.server.hits)
+    if proving:
+        ctx.evidence["faults"], all_caught = prove(ctx)
+        expect(all_caught, "a seeded fault did not turn the loop red")
+        for step in DRIVE:
+            # A fault that outlives its undo would make the reds above mean nothing.
+            step(ctx)
+        ctx.evidence["drive"]["green_again_after_faults"] = "passed"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--doctor", action="store_true", help="Only check that this checkout is worth driving.")
+    parser.add_argument("--prove", action="store_true", help="Also seed each fault; every one must turn the loop red.")
+    args = parser.parse_args()
+    # Source capture refuses a symlinked ancestor, and macOS keeps TMPDIR behind the /var symlink.
+    tempfile.tempdir = os.environ["TMPDIR"] = os.path.realpath(tempfile.gettempdir())
+    try:
+        before, uv = doctor()
+    except (Red, OSError) as red:
+        print(f"verify: {red}", file=sys.stderr)
+        return 1
+    if args.doctor:
+        return 0
+    evidence = {
+        "passed": False, "failure": None, "commit": passed(run("git", "rev-parse", "HEAD")).strip(),
+        "dirty": bool(before), "platform": platform.platform(), "python": platform.python_version(), "uv": uv,
+        "docker": "stand-in script; no image was built", "tests": None, "drive": {}, "loopback": [], "faults": {}}
+    EVIDENCE.parent.mkdir(exist_ok=True)
+    ctx = start(Path(tempfile.mkdtemp(prefix="openrsi-verify-")), evidence)
+    try:
+        verify(ctx, args.prove)
+        evidence["passed"] = True
+    except (Red, OSError, ValueError, KeyError) as red:
+        evidence["failure"] = f"{type(red).__name__}: {red}"
+    finally:
+        ctx.server.shutdown()
+        ctx.server.server_close()
+        shutil.rmtree(ctx.scratch)
+    if run("git", "status", "--porcelain").stdout != before:
+        evidence.update(passed=False, failure="the run changed the checkout: git status differs")
+    evidence["commands"] = COMMANDS
+    EVIDENCE.write_text(json.dumps(evidence, indent=2).replace(str(ctx.scratch), "$SCRATCH") + "\n")
+    print(f"verify: {'PASSED' if evidence['passed'] else 'FAILED: ' + evidence['failure']}; "
+          f"evidence in {EVIDENCE.relative_to(ROOT)}", file=sys.stdout if evidence["passed"] else sys.stderr)
+    return 0 if evidence["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
