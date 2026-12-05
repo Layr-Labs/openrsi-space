@@ -7,6 +7,8 @@ __pycache__/
 build/
 dist/
 .DS_Store
+# Evidence from `make verify`; see .agents/skills/verify-openrsi-space/SKILL.md.
+.verify/
 .env
 .env.*
 /problems/
