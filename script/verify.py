@@ -68,7 +68,8 @@ def expect(condition, message):
 def redact(value, path):
     """`value` with `path` shown as $SCRATCH in every string, before JSON escaping can disguise it."""
     if isinstance(value, str):
-        return value.replace(path, "$SCRATCH")
+        # An OSError message holds repr(filename), which escapes backslashes and newlines in the path.
+        return value.replace(path, "$SCRATCH").replace(repr(path)[1:-1], "$SCRATCH")
     if isinstance(value, dict):
         return {redact(key, path): redact(item, path) for key, item in value.items()}
     return [redact(item, path) for item in value] if isinstance(value, (list, tuple)) else value
@@ -327,8 +328,10 @@ def main():
         finally:
             try:
                 if ctx:
-                    ctx.server.shutdown()
-                    ctx.server.server_close()
+                    try:
+                        ctx.server.shutdown()
+                    finally:
+                        ctx.server.server_close()
             finally:  # A server that will not stop must not keep the scratch directory on disk.
                 if scratch:
                     shutil.rmtree(scratch, ignore_errors=False)

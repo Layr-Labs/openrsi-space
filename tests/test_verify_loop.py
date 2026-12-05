@@ -29,6 +29,10 @@ class VerifyLoopTests(unittest.TestCase):
                     "failure": "Red: $SCRATCH/work is missing", "$SCRATCH/key": None, "passed": False,
                     "commands": [{"argv": ["$SCRATCH/venv/bin/python", "-I"], "exit": 1, "seconds": 0.1}]})
                 self.assertNotIn("openrsi-verify-x", json.dumps(shown))
+                # OSError.__str__ shows repr(filename): the backslash and the newline arrive escaped.
+                missing = FileNotFoundError(2, "No such file or directory", f"{scratch}/work")
+                self.assertEqual(verify.redact(str(missing), scratch),
+                                 "[Errno 2] No such file or directory: '$SCRATCH/work'")
 
     def test_command_that_outlives_its_timeout_is_killed_and_fails(self):
         done = verify.run(sys.executable, "-c", "import time; time.sleep(60)", timeout=1)
@@ -58,8 +62,11 @@ class VerifyLoopTests(unittest.TestCase):
         self.assertEqual([server.socket.fileno() for server in servers], [-1])
 
     def test_server_that_will_not_stop_still_loses_its_scratch_directory(self):
+        server = Mock()
+
         def start(scratch, evidence):
-            return SimpleNamespace(server=Mock(shutdown=Mock(side_effect=RuntimeError(f"stuck in {scratch}"))))
+            server.shutdown.side_effect = RuntimeError(f"stuck in {scratch}")
+            return SimpleNamespace(server=server)
 
         unchanged = SimpleNamespace(returncode=0, stdout="")
         with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stderr(io.StringIO()), \
@@ -75,6 +82,7 @@ class VerifyLoopTests(unittest.TestCase):
             with patch.object(verify.tempfile, "tempdir", str(odd)):
                 self.assertEqual(verify.main(), 1)
             self.assertEqual(os.listdir(odd), [])
+            server.server_close.assert_called_once_with()  # The socket is released though shutdown raised.
             evidence = json.loads((Path(temporary) / "evidence/evidence.json").read_text())
         self.assertEqual((evidence["passed"], evidence["failure"]), (False, "RuntimeError: stuck in $SCRATCH"))
 
