@@ -185,14 +185,10 @@ PY
 Pass the resulting path with `--provider-access-file`, as shown in the
 [subscription quickstart](local-setup-and-testing.md#3-prepare-only-the-selected-local-access-route).
 Remove this temporary access map after local testing. Keep the original Claude
-login unchanged. On macOS, Claude Code may keep the login in Keychain instead
-of this file. With permission, the agent should read only the selected Claude
-Code login entry using the OS credential interface, capture its output privately,
-and convert the actual access token and expiry to the same two-field, mode-0600
-map. Do not dump the keychain or print its contents. If the entry is inaccessible
-or its format differs, report that specific storage blocker and the human action
-needed; do not claim the subscription itself is unsupported. Do not guess an
-expiry, export a browser session, paste credentials into chat, or request an
+login unchanged. If login is stored in an OS keychain or uses another format,
+this helper does not apply: use an authorized local credential method to create
+the same two-field map, or report the unsupported storage method. Do not guess
+an expiry, export a browser session, paste credentials into chat, or request an
 OpenRouter key as a substitute.
 
 ### Pair the harness and route

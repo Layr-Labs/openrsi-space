@@ -129,11 +129,9 @@ uses another route or the private access map is missing.
 3. With authorization, create the
    [private access map](model-access.md#prepare-access-from-a-local-claude-code-login).
    The agent should do the conversion, not hand the human a helper to finish.
-   Linux file-based login and macOS Keychain are different storage mechanisms;
-   a missing `~/.claude/.credentials.json` on a Mac is not proof of no login.
-   Use the matching authorized local store, copy only the access token and actual
-   expiry, and never display credentials or copy refresh tokens. Ask the human
-   only for interactive sign-in or an OS credential-access approval when needed.
+   Use the existing helper for the selected login, copying only the access token
+   and actual expiry. Never display credentials or copy refresh tokens. Involve
+   the human only when interactive sign-in or credential-access approval is needed.
 4. Use `claude-subscription` with the selected exact Claude model and
    `--provider-access-file "$HOME/.config/openrsi-space/claude-local-access.json"`.
    The harness must use Claude Code with the assigned Messages gateway. An existing
