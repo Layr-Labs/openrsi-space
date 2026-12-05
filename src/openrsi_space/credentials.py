@@ -2,7 +2,10 @@
 from openrsi_space.compatibility import MODEL_TOKEN_HEADER
 import base64
 import json
+import os
 import re
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from openrsi_space.common import OpenRSIError, canonical
@@ -151,6 +154,48 @@ def validate_session_access(value):
             raise ValueError
     except (AttributeError, ValueError, TypeError, OverflowError):
         raise OpenRSIError("Session access requires a future expires_at timestamp with a timezone.") from None
+
+
+def claude_access(package):
+    """Import only temporary access from the selected local Claude login."""
+    config = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude').expanduser()
+    source = config / '.credentials.json'
+    if source.resolve().is_relative_to(Path(package).resolve()):
+        raise OpenRSIError('Keep the Claude login outside the harness source directory.')
+    hint = ('Run `claude auth login`, select your Claude subscription, then retry this command. '
+            'An explicit --provider-access-file remains supported.')
+    try:
+        raw = None
+        if sys.platform == 'darwin':
+            item = os.environ.get('CLAUDE_KEYCHAIN_ITEM')
+            # Custom Claude configurations have distinct entries. Never read
+            # another account's default entry when a custom config is selected.
+            if item or not os.environ.get('CLAUDE_CONFIG_DIR'):
+                result = subprocess.run(['/usr/bin/security', 'find-generic-password', '-s',
+                                         item or 'Claude Code-credentials', '-w'],
+                                        capture_output=True, timeout=30, check=False)
+                if result.returncode == 0:
+                    raw = result.stdout
+                elif result.returncode != 44:  # Item not found; Claude may use its file fallback.
+                    raise OpenRSIError('Cannot access the selected Claude login. Allow credential access and retry. ' + hint)
+            elif not source.is_file():
+                raise OpenRSIError('For this custom Claude configuration, select its credential entry with '
+                                   'CLAUDE_KEYCHAIN_ITEM or supply --provider-access-file.')
+        if raw is None:
+            raw = source.read_bytes()
+    except (OSError, subprocess.SubprocessError):
+        raise OpenRSIError('Cannot read the selected Claude login. ' + hint) from None
+    try:
+        login = json.loads(raw)['claudeAiOauth']
+        millis = login['expiresAt']
+        if type(millis) is not int:
+            raise ValueError
+        access = {'access_token': login['accessToken'],
+                  'expires_at': datetime.fromtimestamp(millis / 1000, timezone.utc).isoformat()}
+        validate_session_access(access)
+        return access
+    except (ValueError, KeyError, TypeError, OverflowError):
+        raise OpenRSIError('Cannot read an unexpired Claude subscription login. ' + hint) from None
 
 
 def grok_access(path):

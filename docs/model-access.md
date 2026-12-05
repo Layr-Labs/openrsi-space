@@ -109,7 +109,8 @@ provider. Personal API-key submission is also currently disabled.
 
 ### Supply access
 
-Create a private JSON file outside the harness directory, with permissions 0600:
+For a Claude-only local run, use your existing Claude login automatically as
+described below. To explicitly override it or configure an ensemble, create a private JSON file outside the harness directory, with permissions 0600:
 
 ```json
 {
@@ -137,59 +138,30 @@ equivalent, not cash charges; it can qualify for the corresponding funded model.
 
 ### Prepare access from a local Claude Code login
 
-First follow the [subscription login sequence](local-setup-and-testing.md#claude-subscription-with-a-claude-code-harness).
-A successful `claude auth status` under Bedrock/SSO does not establish a Claude
-subscription login. A missing access map is a setup step, not evidence that the
-subscription cannot be used.
+Run `claude auth login` and choose your Claude subscription, then select
+`--provider claude-subscription` for the local run. When this is the only provider
+and no credential option is supplied, the client imports the saved login itself.
+It converts `claudeAiOauth.accessToken` and `expiresAt` into the gateway's temporary
+access token and expiry. No helper script, persistent access map, refresh token
+transfer, automatic login, or paid authentication probe is involved.
 
-OpenRSI currently takes an explicit private access map for this route; being
-signed into Claude Code alone does not supply the CLI flag. For a Linux
-file-based Claude Code login containing `claudeAiOauth.accessToken` and
-`claudeAiOauth.expiresAt` (Unix milliseconds), the following helper converts only
-those fields. Run it on the solver's machine with permission. It never prints
-credentials, copies refresh tokens, contacts a provider or starts inference.
+The login stays on your machine. Only temporary access enters the private local
+gateway staging; it is cleaned up after execution, including failure. Credentials
+are never included in harness source, retained run records or remote submissions.
+`--prepare-only` does not read credentials. Missing or expired login fails before
+runtime download/build and tells you to run `claude auth login` and retry.
 
-```sh
-python3 - <<'PY'
-import json
-import os
-from pathlib import Path
-from datetime import datetime, timezone
+The default login location is used unless `CLAUDE_CONFIG_DIR` selects another one.
+The native credential store is used where applicable; `CLAUDE_KEYCHAIN_ITEM` can
+select an existing custom entry. An unknown custom store is reported instead of
+silently reading another account's login. Explicit `--provider-access-file` inputs
+keep their existing behavior and take precedence; ensembles require that map.
 
-source = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))) / ".credentials.json"
-destination = Path.home() / ".config/openrsi-space/claude-local-access.json"
-try:
-    with source.open() as handle:
-        login = json.load(handle)["claudeAiOauth"]
-    token, millis = login["accessToken"], login["expiresAt"]
-    if not isinstance(token, str) or not token or type(millis) is not int:
-        raise ValueError("Unsupported local login format")
-    expiry = datetime.fromtimestamp(millis / 1000, timezone.utc)
-    if expiry <= datetime.now(timezone.utc):
-        raise ValueError("Local login expired")
-except (OSError, KeyError, TypeError, ValueError, OverflowError):
-    raise SystemExit("Cannot import this local login. Check Claude sign-in or the credential-store format; no API key is required.")
-
-destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-try:
-    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-except FileExistsError:
-    raise SystemExit("Private access map already exists. Remove that temporary map before refreshing it; preserve your original Claude login.")
-with os.fdopen(fd, "w") as out:
-    json.dump({"claude-subscription": {"access_token": token, "expires_at": expiry.isoformat()}}, out)
-    out.write("\n")
-print("Created private Claude local access map; no credentials displayed.")
-PY
-```
-
-Pass the resulting path with `--provider-access-file`, as shown in the
-[subscription quickstart](local-setup-and-testing.md#3-prepare-only-the-selected-local-access-route).
-Remove this temporary access map after local testing. Keep the original Claude
-login unchanged. If login is stored in an OS keychain or uses another format,
-this helper does not apply: use an authorized local credential method to create
-the same two-field map, or report the unsupported storage method. Do not guess
-an expiry, export a browser session, paste credentials into chat, or request an
-OpenRouter key as a substitute.
+A working Bedrock/SSO session is not a Claude subscription login. Follow the
+[subscription setup sequence](local-setup-and-testing.md#claude-subscription-with-a-claude-code-harness)
+when selecting or repairing access. Successful login parsing is not proof of
+provider availability: confirm a response and settled usage in the authorized
+local test.
 
 ### Pair the harness and route
 

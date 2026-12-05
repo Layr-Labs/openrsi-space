@@ -266,6 +266,53 @@ class LocalRunTests(unittest.TestCase):
         self.build.assert_not_called()
         self.assertIn('outside the harness', self.err.getvalue())
 
+    def test_claude_missing_login_fails_before_runtime_download_or_build(self):
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(self.root / 'absent-login')}), \
+                patch('openrsi_space.credentials.sys.platform', 'linux'), \
+                patch('openrsi_space.integrations.dungeness.managed_runtime.resolve') as resolve:
+            self.assertEqual(self.cli(provider='claude-subscription', model='claude-opus-5-5'), 1)
+        resolve.assert_not_called()
+        self.build.assert_not_called()
+        self.assertIn('claude auth login', self.err.getvalue())
+
+    def test_claude_automatic_login_stays_out_of_records_and_is_cleaned_up(self):
+        launcher = self.source / 'dungeness'
+        launcher.write_text(launcher.read_text().replace('"anthropic","openrouter"',
+                                                       '"anthropic","claude-subscription","openrouter"'))
+        contract_path = self.source / 'runtime-contract.json'
+        contract = read_json(contract_path)
+        contract['capabilities'].append('cache-duration-accounting-v1')
+        write_json(contract_path, contract)
+        commit(self.source)
+        config = self.root / 'claude'
+        config.mkdir()
+        login = config / '.credentials.json'
+        login.write_text(json.dumps({'claudeAiOauth': {'accessToken': 'synthetic-claude-access',
+            'refreshToken': 'NEVER_COPY_REFRESH', 'expiresAt': 4102444800000}}))
+        before = login.read_bytes()
+        seen = []
+        def execute(command, runtime, environment):
+            path = Path(command[command.index('--env-file') + 1])
+            seen.append(path)
+            self.assertIn('TESTBED_CLAUDE_ACCESS_TOKEN=synthetic-claude-access', path.read_text())
+            self.assertNotIn('NEVER_COPY_REFRESH', path.read_text())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn('synthetic-claude-access', json.dumps(environment))
+            return 7
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(config)}), \
+                patch('openrsi_space.credentials.sys.platform', 'linux'), \
+                patch('openrsi_space.local.execute_process', side_effect=execute):
+            self.assertEqual(self.cli(provider='claude-subscription', model='claude-opus-5-5'), 7,
+                             self.err.getvalue())
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(seen[0].exists())
+        self.assertEqual(login.read_bytes(), before)
+        for path in self.state.rglob('*'):
+            if path.is_file():
+                self.assertNotIn(b'synthetic-claude-access', path.read_bytes(), path)
+                self.assertNotIn(b'NEVER_COPY_REFRESH', path.read_bytes(), path)
+        self.assertNotIn('synthetic-claude-access', self.out.getvalue() + self.err.getvalue())
+
     def test_interruption_still_removes_temporary_access(self):
         captured = []
         def execute(command, runtime, environment):

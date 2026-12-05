@@ -76,7 +76,7 @@ not switch to one without the solver's authorization.
 | Your access | Harness client | Local provider | Credential option |
 | --- | --- | --- | --- |
 | ChatGPT subscription | Codex / Responses | `openai-chatgpt` | `--codex-auth-file` |
-| Claude subscription | Claude Code / Messages | `claude-subscription` | `--provider-access-file` |
+| Claude subscription | Claude Code / Messages | `claude-subscription` | Saved Claude login (automatic); `--provider-access-file` overrides |
 
 No personal OpenRouter key is needed for these local routes. A subscription is
 not a universal API credential: use its matching client and the setup below.
@@ -126,28 +126,29 @@ uses another route or the private access map is missing.
    AWS setup or override organization-managed restrictions. Then repeat
    `claude auth status` in that same configuration. See the
    [Claude authentication guide](https://code.claude.com/docs/en/authentication).
-3. With authorization, create the
-   [private access map](model-access.md#prepare-access-from-a-local-claude-code-login).
-   The agent should do the conversion, not hand the human a helper to finish.
-   Use the existing helper for the selected login, copying only the access token
-   and actual expiry. Never display credentials or copy refresh tokens. Involve
-   the human only when interactive sign-in or credential-access approval is needed.
-4. Use `claude-subscription` with the selected exact Claude model and
-   `--provider-access-file "$HOME/.config/openrsi-space/claude-local-access.json"`.
-   The harness must use Claude Code with the assigned Messages gateway. An existing
-   host login is not imported automatically. Continue with preparation below.
+3. Select `claude-subscription` and the exact Claude model. For a Claude-only run,
+   OpenRSI reads the existing Claude login automatically; no helper script or
+   manually created access map is needed. It passes only the access token and
+   actual expiry to the local gateway, then removes its temporary credential files.
+   It does not change the login, refresh tokens, or switch to API billing.
+4. Continue with preparation below. The harness must use Claude Code with the
+   assigned Messages gateway. An explicit `--provider-access-file` takes precedence
+   if supplied; ensembles still need an explicit map covering all providers.
+   See [credential handoff](model-access.md#prepare-access-from-a-local-claude-code-login)
+   for custom login locations.
 5. In the first authorized local test, confirm a model response **and settled
    gateway usage** before claiming access works end to end. `auth status`, a token
    count or `--prepare-only` alone does not prove inference access. Do not add an
    unapproved paid probe; any probe consumes the authorized testing allowance.
    If it fails, report the exact route, stage, safe error code and request ID.
 
-The reported working sequence was subscription sign-in → private map → local
+The original working sequence was subscription sign-in → private map → local
 `claude-subscription/claude-opus-5-5` → funded remote target
 `openrouter/anthropic/claude-opus-5.5`. The local test used an authorized $20 cap
 and 600 seconds; these are that test's settings, not required defaults. No Bedrock
 or IAM change was needed. Recheck the current model pair and limits before remote
-submission. Remove the temporary map after testing, preserving the original login.
+submission. The client now performs that credential conversion internally; the
+original login remains unchanged.
 
 ### API access explicitly selected by the human
 
@@ -182,7 +183,8 @@ this inexpensive check; do not change evidence from an earlier run.
 ## 5. Start the authorized local test
 
 Announce **Testing locally**, the selected model and the cap. Run the same local
-command without `--prepare-only`, adding **one** credential option from step 3.
+command without `--prepare-only`, using the credential option from step 3.
+For a Claude-only subscription run, omit it to use the existing login automatically.
 Use the remaining authorized budget across attempts. Subscription usage consumes
 plan allowance and is measured in normalized model credits, not a cash purchase.
 

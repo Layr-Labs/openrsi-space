@@ -31,7 +31,7 @@ def validate_credential_locations(args):
 
 def credential_input(args, providers):
     from openrsi_space.credentials import (decode_codex_access, encode_codex_access, validate_provider_access,
-                                      grok_access, LOCAL_SESSION_ENV)
+                                      claude_access, grok_access, LOCAL_SESSION_ENV)
     validate_credential_locations(args)
     if args.codex_auth_file:
         access = {'openai-chatgpt': decode_codex_access(encode_codex_access(args.codex_auth_file))}
@@ -43,6 +43,8 @@ def credential_input(args, providers):
         if len(providers) != 1 or providers & (set(LOCAL_SESSION_ENV) | {'openai-chatgpt', 'google-vertex'}):
             raise OpenRSIError('--provider-token-env requires one API-key provider; use --provider-access-file for ensembles.')
         access = {next(iter(providers)): os.environ.get(args.provider_token_env)}
+    elif providers == {'claude-subscription'}:
+        access = {'claude-subscription': claude_access(args.package)}
     else:
         raise OpenRSIError('Select --codex-auth-file, --grok-auth-file, --provider-token-env NAME, or --provider-access-file PATH; '
                             'use --prepare-only to prepare without model access.')
@@ -249,7 +251,6 @@ def run(args, state):
     else:
         print('Local-only experiment: remote model eligibility was not checked.', file=sys.stderr, flush=True)
     from openrsi_space.integrations.dungeness.managed_runtime import resolve
-    runtime_source = resolve(args.dungeness)
     access = None
     if not args.prepare_only:
         if not all(shutil.which(name) for name in ('docker', 'git', 'uv', 'uvx')):
@@ -260,6 +261,7 @@ def run(args, state):
               'or subscription allowance; an in-flight response can exceed the cap. '
               'No credentials are sent to OpenRSI or Yukon.', file=sys.stderr, flush=True)
     try:
+        runtime_source = resolve(args.dungeness)
         metadata = prepare(state, Path(args.package), runtime_source, evaluation,
                            problem_id=args.problem, problem_release=args.problem_release,
                            pricing_path=Path(args.pricing) if args.pricing else None)
