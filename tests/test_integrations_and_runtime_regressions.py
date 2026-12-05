@@ -908,8 +908,8 @@ class CandidateScoringTests(unittest.TestCase):
             workspace.mkdir()
             (workspace / "candidate.rs").write_text(candidate, encoding="utf-8")
             manifest = root / "scaffold.json"
-            trusted = {f"{name}.txt": f"trusted/{name}.txt" for name in files}
-            manifest.write_text(json.dumps({"trusted_files": trusted}), encoding="utf-8")
+            readonly_files = {f"{name}.txt": f"trusted/{name}.txt" for name in files}
+            manifest.write_text(json.dumps({"trusted_files": readonly_files}), encoding="utf-8")
             for name, text in files.items():
                 (root / f"{name}.txt").write_text(text, encoding="utf-8")
             problem = {
@@ -929,11 +929,11 @@ class CandidateScoringTests(unittest.TestCase):
             args = docker.call_args.args[0]
             mounts = [args[index + 1] for index, arg in enumerate(args) if arg == "--mount"]
             self.assertEqual(result["status"], "completed")
-            self.assertEqual(task.get("readonly_workspace_paths"), list(trusted.values()))
+            self.assertEqual(task.get("readonly_workspace_paths"), list(readonly_files.values()))
             self.assertEqual(task["candidate_paths"], ["candidate.rs"])
             self.assertEqual(task["remaining_seconds"], timeout)
             self.assertIn(f"type=bind,source={folder / 'workspace'},target=/workspace/repo", mounts)
-            for name, target in trusted.items():
+            for name, target in readonly_files.items():
                 copied = folder / "workspace" / target
                 self.assertIn(f"type=bind,source={copied},target=/workspace/repo/{target},readonly", mounts)
                 self.assertEqual(copied.read_bytes(), files[Path(name).stem].encode("utf-8"))
