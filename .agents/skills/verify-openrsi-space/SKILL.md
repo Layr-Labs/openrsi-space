@@ -16,7 +16,7 @@ description: Drive the installed openrsi-space CLI the way a solver does (local 
 
 ## Doctor
 
-`make verify-doctor` is read-only and also runs at the start of every `make verify`. It requires Python 3.11+, `uv`, a git checkout with a `HEAD` commit and `.verify/` ignored by git, then prints one `doctor:` line. Exit 1 names what is missing. On its own it runs `python3 script/verify.py --doctor` without `uv run`, so it never creates or syncs `.venv` and reports the `python3` on `PATH`; inside `make verify` it reports the Python that `uv` chose. The run also compares `HEAD` and `git status` before and after, and fails if either changed.
+`make verify-doctor` is read-only and also runs at the start of every `make verify`. It requires Python 3.11+, `uv`, a git checkout with a `HEAD` commit and `.verify/` ignored by git, then prints one `doctor:` line. Exit 1 names what is missing, on an older Python too. Its git commands run with `GIT_OPTIONAL_LOCKS=0`, so `git status` does not rewrite `.git/index`. On its own it runs `python3 script/verify.py --doctor` without `uv run`, so it never creates or syncs `.venv` and reports the `python3` on `PATH`; inside `make verify` it reports the Python that `uv` chose. The run also compares `HEAD` and `git status` before and after, and fails if either changed or can no longer be read; that failure is added to an earlier one, not written over it.
 
 ## Drive
 
@@ -28,7 +28,7 @@ Each step is a function in `script/verify.py`; its name appears in the output an
 | `install` | `uv build --wheel`, `uv export --locked`, `uv venv`, `uv pip install` | The wheel installs with locked dependencies |
 | `installed_wheel` | `venv/bin/python -I script/check_installed.py` | Papers prepare offline; assets and starter work from site-packages |
 | `local_cli` | `openrsi-space --version`, `problem list`, `journey status --json`, `journey list --json`, `harness create verify-loop --executable --output DIR` | Version matches `pyproject.toml`; `ecdsa.fail` is listed; journey reports no records and writes nothing; the starter exists |
-| `harness_build` | `openrsi-space harness build DIR` | Prints a `local-build` record and saves the same record under `--state`; `source.zip` there is a readable archive holding every harness file byte for byte (`harness.json` and `agent.py` among them) plus one snapshot entry |
+| `harness_build` | `openrsi-space harness build DIR` | Prints a `local-build` record and saves the same record under `--state`; `source.zip` there is a readable archive holding every harness file byte for byte (`harness.json` and `agent.py` among them) plus `catalyst-snapshot.json`, a JSON object, with no other entry and no name stored twice |
 | `remote_policies` | `openrsi-space remote funding-policy`, `remote build-policy`, `remote limits DIR` | Each prints a JSON object holding the policy the loopback evaluator served; `limits` counts the harness files; exactly three requests, none with `Authorization` |
 
 ## Seeded faults
@@ -51,9 +51,9 @@ To add a fault, add one row to `faults()` (name, seed, undo, step, exact last li
 
 ## Evidence
 
-- `.verify/evidence.json`: `passed`, `failure`, `commit`, `dirty`, `platform`, `python`, `uv`, `tests`, `drive` (step results), `loopback` (requests the evaluator received), `faults` (`turned_red`, `diagnostic`) and `commands` (argv, exit code, seconds; the scratch directory shows as `$SCRATCH`).
+- `.verify/evidence.json`: `passed`, `failure`, `commit`, `dirty`, `platform`, `python`, `uv`, `docker` (states that a stand-in answered and no image was built), `tests`, `drive` (step results), `loopback` (requests the evaluator received), `faults` (`turned_red`, `diagnostic`) and `commands` (argv, exit code, seconds; the scratch directory shows as `$SCRATCH`).
 - `.verify/check.log`: the full output of `script/check.py`.
-- Both are ignored by git, overwritten by the next run, and written on failure too: once the doctor passes, whatever a step raises lands in `failure` before the non-zero exit. Quote the commit and `dirty` flag with any result.
+- Both are ignored by git, overwritten by the next run, and written on failure too: once the doctor passes, whatever a step raises, a scratch directory that cannot be made included, lands in `failure` before the non-zero exit. Quote the commit and `dirty` flag with any result.
 
 ## Cleanup
 
