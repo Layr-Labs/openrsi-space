@@ -108,30 +108,52 @@ and `--codex-auth-file`; its default path is `~/.codex/auth.json`. For a custom
 
 ### Claude subscription with a Claude Code harness
 
-```sh
-claude auth status
-```
+A working Claude Code session does not establish which access route it uses.
+An AWS SSO/Bedrock session is different from a Claude subscription login; a label
+such as “managed key” is not proof of an exportable API key or subscription token.
+Do not declare subscription access unavailable just because the current session
+uses another route or the private access map is missing.
 
-If Claude Code is missing, install its official CLI. If signed out, run
-`claude auth login` and let the human complete subscription sign-in.
+1. Run `claude auth status` on the solver's machine. Inspect the active provider
+   and authentication method, not just the successful exit status. If Claude Code
+   is missing, install its official CLI.
+2. If the human selected their Claude subscription but that login is missing,
+   expired, or the current session uses another provider, run `claude auth login`
+   and have the human complete **Claude account/subscription** sign-in. Do not
+   choose Console/API billing (`--console`) or AWS/Bedrock for this route. Explain
+   before switching an existing login. If provider settings force Bedrock, use
+   a separate shell/configuration for this test; do not erase the user's working
+   AWS setup or override organization-managed restrictions. Then repeat
+   `claude auth status` in that same configuration. See the
+   [Claude authentication guide](https://code.claude.com/docs/en/authentication).
+3. With authorization, create the
+   [private access map](model-access.md#prepare-access-from-a-local-claude-code-login).
+   The agent should do the conversion, not hand the human a helper to finish.
+   Linux file-based login and macOS Keychain are different storage mechanisms;
+   a missing `~/.claude/.credentials.json` on a Mac is not proof of no login.
+   Use the matching authorized local store, copy only the access token and actual
+   expiry, and never display credentials or copy refresh tokens. Ask the human
+   only for interactive sign-in or an OS credential-access approval when needed.
+4. Use `claude-subscription` with the selected exact Claude model and
+   `--provider-access-file "$HOME/.config/openrsi-space/claude-local-access.json"`.
+   The harness must use Claude Code with the assigned Messages gateway. An existing
+   host login is not imported automatically. Continue with preparation below.
+5. In the first authorized local test, confirm a model response **and settled
+   gateway usage** before claiming access works end to end. `auth status`, a token
+   count or `--prepare-only` alone does not prove inference access. Do not add an
+   unapproved paid probe; any probe consumes the authorized testing allowance.
+   If it fails, report the exact route, stage, safe error code and request ID.
 
-Then execute the existing
-[private access-map helper](model-access.md#prepare-access-from-a-local-claude-code-login)
-with authorization. This is a required setup step, not something the human must
-design: for the supported Linux file-based login it copies only the access token
-and expiry into a private map, without displaying credentials or copying refresh
-tokens. It does not apply to other credential-store formats; report those explicitly
-instead of inventing an expiry or exporting browser credentials.
-
-**Ready when:** the private map exists and the harness uses Claude Code with the
-assigned Messages gateway. Use local provider `claude-subscription` and
-`--provider-access-file "$HOME/.config/openrsi-space/claude-local-access.json"`.
-An existing Claude login is not imported automatically. Remove the temporary map
-after testing, preserving the original login.
+The reported working sequence was subscription sign-in → private map → local
+`claude-subscription/claude-opus-5-5` → funded remote target
+`openrouter/anthropic/claude-opus-5.5`. The local test used an authorized $20 cap
+and 600 seconds; these are that test's settings, not required defaults. No Bedrock
+or IAM change was needed. Recheck the current model pair and limits before remote
+submission. Remove the temporary map after testing, preserving the original login.
 
 ### API access explicitly selected by the human
 
-Use the [supported provider table](model-access.md#implemented-providers-and-hosted-permission)
+Use the [supported provider table](model-access.md#choose-local-model-access)
 and its recipe. Confirm the harness supports that API protocol and the local model
 has an eligible remote equivalent. Supply the key through the documented private
 input, such as `--provider-token-env MODEL_API_KEY`; never put its value in a command

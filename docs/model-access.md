@@ -137,6 +137,11 @@ equivalent, not cash charges; it can qualify for the corresponding funded model.
 
 ### Prepare access from a local Claude Code login
 
+First follow the [subscription login sequence](local-setup-and-testing.md#claude-subscription-with-a-claude-code-harness).
+A successful `claude auth status` under Bedrock/SSO does not establish a Claude
+subscription login. A missing access map is a setup step, not evidence that the
+subscription cannot be used.
+
 OpenRSI currently takes an explicit private access map for this route; being
 signed into Claude Code alone does not supply the CLI flag. For a Linux
 file-based Claude Code login containing `claudeAiOauth.accessToken` and
@@ -180,10 +185,14 @@ PY
 Pass the resulting path with `--provider-access-file`, as shown in the
 [subscription quickstart](local-setup-and-testing.md#3-prepare-only-the-selected-local-access-route).
 Remove this temporary access map after local testing. Keep the original Claude
-login unchanged. If login is stored in an OS keychain or uses another format,
-this helper does not apply: use an authorized local credential method to create
-the same two-field map, or report the unsupported storage method. Do not guess
-an expiry, export a browser session, paste credentials into chat, or request an
+login unchanged. On macOS, Claude Code may keep the login in Keychain instead
+of this file. With permission, the agent should read only the selected Claude
+Code login entry using the OS credential interface, capture its output privately,
+and convert the actual access token and expiry to the same two-field, mode-0600
+map. Do not dump the keychain or print its contents. If the entry is inaccessible
+or its format differs, report that specific storage blocker and the human action
+needed; do not claim the subscription itself is unsupported. Do not guess an
+expiry, export a browser session, paste credentials into chat, or request an
 OpenRouter key as a substitute.
 
 ### Pair the harness and route
