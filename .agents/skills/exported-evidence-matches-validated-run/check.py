@@ -116,7 +116,7 @@ class OutOfSync(Exception):
 # What a failed setup or run raises: no client package, no temp folder, no Java, a TLC run that hangs
 # or has no clear result, a fixture the code no longer accepts. Each ends the run with ERROR and exit 2,
 # never exit 1.
-SETUP_ERRORS = (RuntimeError, OSError, ImportError, subprocess.TimeoutExpired)
+SETUP_ERRORS = (RuntimeError, OSError, ImportError)
 
 
 def to_stderr(message):
@@ -331,11 +331,17 @@ def tlc(java, private, work, name, constants, invariant):
     # out of the jar land in the private temp folder, not the shared one.
     # errors="replace": output that is not UTF-8 must still reach the log.
     tmp = str(private / "tmp")
-    result = subprocess.run([java, "-XX:+UseParallelGC", f"-Duser.home={private / 'home'}", f"-Djava.io.tmpdir={tmp}",
-                             "-jar", JAR, "-workers", "1", "-metadir", f"meta/{name}",
-                             "-config", f"{name}.cfg", SPEC.name],
-                            cwd=private, env={**JAVA_ENV, "TMPDIR": tmp, "TEMP": tmp, "TMP": tmp},
-                            timeout=TLC_SECONDS, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        result = subprocess.run(
+            [java, "-XX:+UseParallelGC", f"-Duser.home={private / 'home'}", f"-Djava.io.tmpdir={tmp}",
+             "-jar", JAR, "-workers", "1", "-metadir", f"meta/{name}", "-config", f"{name}.cfg", SPEC.name],
+            cwd=private, env={**JAVA_ENV, "TMPDIR": tmp, "TEMP": tmp, "TMP": tmp},
+            timeout=TLC_SECONDS, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except subprocess.TimeoutExpired as error:
+        # What TLC printed before the limit: bytes on POSIX even in text mode, str on Windows, None if nothing.
+        write_new(log, "".join(part.decode("utf-8", "replace") if isinstance(part, bytes) else part or ""
+                               for part in (error.stdout, error.stderr)))
+        raise RuntimeError(f"TLC ran longer than {TLC_SECONDS} seconds; see {log}") from error
     write_new(log, result.stdout + result.stderr)
     broken = re.findall(r"Invariant (\w+) is violated", result.stdout)
     if "TypeOK" in broken:
@@ -360,9 +366,12 @@ def tools(private):
     java = (Path(java_home) / "bin/java" if java_home
             else HOMEBREW_JAVA if HOMEBREW_JAVA.is_file() else shutil.which("java"))
     jar = Path(os.environ.get("TLA2TOOLS_JAR") or DEFAULT_JAR)
-    if not java or not jar.is_file():
-        fail(f"Set JAVA_HOME to a real JDK (not the macOS /usr/bin/java stub) and TLA2TOOLS_JAR to "
-             f"tla2tools.jar v{TLA2TOOLS_VERSION} (default {DEFAULT_JAR}).")
+    if not java:
+        fail("No java found. Install a JDK and set JAVA_HOME to it (not to the macOS /usr/bin/java stub).")
+    if not jar.is_file():
+        fail(f"No tla2tools.jar at {jar}. Download v{TLA2TOOLS_VERSION} from "
+             f"https://github.com/tlaplus/tlaplus/releases/download/v{TLA2TOOLS_VERSION}/tla2tools.jar "
+             f"to {DEFAULT_JAR}, or set TLA2TOOLS_JAR to your copy.")
     # Absolute: TLC runs in another folder. Not resolved: a launcher found through a link runs under its own name.
     java = os.path.abspath(java)
     try:
@@ -402,24 +411,29 @@ def reachability_checks(constants):
     """The cases a run must be able to reach for a pass to mean anything, each
     under the model invariant that TLC must find broken to show it is reached."""
     cases = {f"ReachNo{path.capitalize()}Upload": f"an upload on the {path} path" for path in constants["Paths"]}
-    cases["ReachNoMismatchRejected"] = "a refusal of a folder whose transcript does not match its request count"
+    if constants["CheckComparesCount"]:  # code that never compares the count has no such refusal to reach
+        cases["ReachNoMismatchRejected"] = "a refusal of a folder whose transcript does not match its request count"
     if constants["WriterMayReplace"]:
         cases["ReachNoUploadAfterReplace"] = "an upload after another process replaced a file validation had read"
     return cases
 
 
+def rule_breaks(name, constants, java, private, work, name_trace=True):
+    """Whether TLC finds the rule broken, with that verdict printed. name_trace: print
+    the trace file's path, which only helps when the caller keeps `work`."""
+    run = f"{name}-{RULE}"
+    broken, metrics = tlc(java, private, work, run, constants, RULE)
+    print(f"  Export differs from validation ({metrics})." + (f" Trace file: {work / run}.out" if name_trace else "")
+          if broken else f"  Export matches validation ({metrics}).")
+    return broken
+
+
 def run_config(name, constants, java, private, work, name_trace=True):
     """Whether the rule breaks, or None if the model cannot reach a required case.
     A run where the rule holds also runs the reachability checks; a broken rule
-    already has its trace. name_trace: print the trace file's path, which only
-    helps when the caller keeps `work`."""
-    run = f"{name}-{RULE}"
-    broken, metrics = tlc(java, private, work, run, constants, RULE)
-    if broken:
-        print(f"  Export differs from validation ({metrics})."
-              + (f" Trace file: {work / run}.out" if name_trace else ""))
+    already has its trace."""
+    if rule_breaks(name, constants, java, private, work, name_trace):
         return True
-    print(f"  Export matches validation ({metrics}).")
     cases = reachability_checks(constants)
     for invariant, case in cases.items():
         if not tlc(java, private, work, f"{name}-{invariant}", constants, invariant)[0]:
@@ -672,7 +686,7 @@ def seed_break(root, scratch, seed):
     which is still runnable Python."""
     for name in COVERED_FILES:
         (scratch / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(root / name, scratch / name)
+        shutil.copyfile(root / name, scratch / name)  # not copy: a read-only checkout must leave a writable copy
     function, = module_functions(scratch / seed.file, seed.function)
     blocks = [n.body for n in branches(function, seed.inside)] if seed.inside else [function.body]
     found = [n for block in blocks for n in block if ast.unparse(n).splitlines()[0] == seed.statement]
@@ -736,7 +750,7 @@ def seeded_replay(scratch, seed):
 
 def prove(facts, java, private, work, kept):
     """0 when the real code gives every known verdict and every seeded break
-    is caught twice, 1 when one is not, 2 on UNREACHABLE. Caught twice: check.py
+    is caught twice, 1 when one is not, 2 when a baseline run is UNREACHABLE. Caught twice: check.py
     reads changed facts that break the unchanged-folder run in TLC (or refuses
     the copy as OUT OF SYNC), and real Python exports the mismatched folder.
     The seeded copies are Python this run executes, so they live in `private`, never in `work` (--out).
@@ -766,23 +780,27 @@ def prove(facts, java, private, work, kept):
             noticed = True
         else:
             print("  Seeded facts: " + show(seeded))
-            noticed = seeded != facts
-            if noticed:
-                noticed = run_config(f"prove-seeded-{number}-{UNCHANGED_FOLDER.name}",
-                                     model_constants(seeded, UNCHANGED_FOLDER), java, private, work,
-                                     name_trace=kept)
-                if noticed is None:
-                    return 2
-            else:
+            if seeded == facts:
                 print("  MISSED: check.py reads the same facts from the copy.")
-        caught.append(seeded_replay(scratch, seed) and noticed)
-    passed = baseline and all(caught)
-    print(f"\nPROVE PASSED: The expected results match, and all {len(SEEDS)} seeded breaks are caught by the check "
-          "and by real Python." if passed else
-          "\nPROVE FAILED: " + ("The current code gives a new result. See SKILL.md." if not baseline else
-                                "Missed seeded break " + ", ".join(str(n) for n, ok in enumerate(caught, 1) if not ok)
-                                + "."))
-    return 0 if passed else 1
+                noticed = False
+            else:
+                # The rule alone, no reachability checks: a seeded run that holds is a miss, not UNREACHABLE.
+                noticed = rule_breaks(f"prove-seeded-{number}-{UNCHANGED_FOLDER.name}",
+                                      model_constants(seeded, UNCHANGED_FOLDER), java, private, work,
+                                      name_trace=kept)
+                if not noticed:
+                    print("  MISSED: TLC finds no break on the seeded facts.")
+        replayed = seeded_replay(scratch, seed)
+        if not replayed:
+            print("  MISSED: the copy's bundle does not export a transcript that differs from its request count.")
+        caught.append(replayed and noticed)
+    missed = [str(number) for number, ok in enumerate(caught, 1) if not ok]
+    reasons = ((["The current code gives a new result. See SKILL.md."] if not baseline else [])
+               + ([f"Missed seeded break {', '.join(missed)}."] if missed else []))
+    print("\nPROVE FAILED: " + " ".join(reasons) if reasons else
+          f"\nPROVE PASSED: The expected results match, and all {len(SEEDS)} seeded breaks are caught by the check "
+          "and by real Python.")
+    return 1 if reasons else 0
 
 
 def check_configs(facts, only, java, private, work):
@@ -828,11 +846,12 @@ def main():
           else "Covered files match their pinned SHA-256.")
     if args.facts:
         print(path_report(facts))
-        return 2 if changed else 0
     if changed and not args.allow_drift:
         print("Compare the code change with the model before you rerun with --allow-drift. "
               "See 'Update the check when the code changes' in SKILL.md.")
         return 2
+    if args.facts:
+        return 0
     if args.repro:
         try:
             return 1 if any(repro()) else 0

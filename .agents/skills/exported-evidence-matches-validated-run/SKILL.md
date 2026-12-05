@@ -19,7 +19,7 @@ Run this check when you change the covered code, add another read of `record.jso
 
 Needs Python 3.11 or later, the client's own minimum (the commands below use 3.12), and, except for `--facts` and `--repro`, a JDK and `tla2tools.jar` v1.7.4 (sha256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`; `check.py` refuses any other jar). Java comes from `JAVA_HOME`, then `/opt/homebrew/opt/openjdk`, then `PATH`; the jar from `TLA2TOOLS_JAR`, then `~/.local/share/tlaplus/tla2tools-1.7.4.jar`.
 
-`check.py` runs everything it executes in a private temp folder that it removes when the run ends: a copy of the jar bytes it hashed, a copy of the model, TLC's configs and state files, a home folder and a temp folder for TLC, and the seeded Python copies of `--prove`. Java inherits only `PATH` and the locale variables from the environment, so `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` and `JDK_JAVA_OPTIONS` cannot add flags or agents. TLC runs with `user.home` set to the private home folder, whose `.tlaplus/esc.txt` says `NO_STATISTICS`, so it does not report the run to tlapl.us and never reads your own `~/.tlaplus`. In tla2tools 1.7.4 that file is the switch: setting the `util.ExecutionStatisticsCollector.id` property, to any value, turns the report on. TLC also runs with `java.io.tmpdir`, `TMPDIR`, `TEMP` and `TMP` set to the private temp folder, so its copies of the standard modules do not land in the shared temp folder. `java -version` is stopped after 30 seconds and each TLC run after 120 (`ERROR`, exit 2).
+`check.py` runs everything it executes in a private temp folder that it removes when the run ends: a copy of the jar bytes it hashed, a copy of the model, TLC's configs and state files, a home folder and a temp folder for TLC, and the seeded Python copies of `--prove`. Java inherits only `PATH` and the locale variables from the environment, so `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` and `JDK_JAVA_OPTIONS` cannot add flags or agents. TLC runs with `user.home` set to the private home folder, whose `.tlaplus/esc.txt` says `NO_STATISTICS`, so it does not report the run to tlapl.us and never reads your own `~/.tlaplus`. In tla2tools 1.7.4 that file is the switch: setting the `util.ExecutionStatisticsCollector.id` property, to any value, turns the report on. TLC also runs with `java.io.tmpdir`, `TMPDIR`, `TEMP` and `TMP` set to the private temp folder, so its copies of the standard modules do not land in the shared temp folder. `java -version` is stopped after 30 seconds and each TLC run after 120 (`ERROR`, exit 2; the log keeps what TLC printed until then).
 
 From the repository root:
 
@@ -87,7 +87,7 @@ The three reread facts have one known shape each, the code as it is today. A fix
 - `unchanged-folder`: the same code, assuming nothing writes the run folder while `bundle` runs and the files sit in one folder. This is an assumption, not a fix. A pass says readiness and export agree on a still folder, including one an interrupted writer left mixed.
 - `fix`: the proposed fix below, with writers and links allowed.
 
-Every configuration whose rule holds (today `default-path`, `unchanged-folder` and `fix`) also runs reachability checks: the model must still reach an upload on each of its paths and a refusal of a folder whose transcript does not match its request count; one that allows writers must also reach an upload after another process replaced a file that validation had read. The report lists each case reached. If the model cannot reach one, the run stops with `UNREACHABLE` and names the case. A broken rule is reported with its trace and needs no reachability check.
+Every configuration whose rule holds (today `default-path`, `unchanged-folder` and `fix`) also runs reachability checks: the model must still reach an upload on each of its paths and, when `CheckComparesCount` is TRUE, a refusal of a folder whose transcript does not match its request count; one that allows writers must also reach an upload after another process replaced a file that validation had read. The report lists each case reached. If the model cannot reach one, the run stops with `UNREACHABLE` and names the case. A broken rule is reported with its trace and needs no reachability check.
 
 `read_facts` only reads the shapes it knows. When `DRIFT` stops a run, reading the change against the model is the real check; `--allow-drift` says you did.
 
@@ -152,8 +152,10 @@ The pins are SHA-256 digests of file contents, not a commit, so they still match
 
 Each seed deletes one readiness step from a scratch copy of the covered files, which is still runnable Python. Then two things must happen.
 
-- `check.py` must notice. Either it reads changed facts from the copy and TLC breaks the `unchanged-folder` run on them, or it refuses the copy as `OUT OF SYNC`. Reading the same facts as the real code is a miss.
+- `check.py` must notice. Either it reads changed facts from the copy and TLC breaks the `unchanged-folder` run on them, or it refuses the copy as `OUT OF SYNC`. Reading the same facts as the real code is a miss, and so is a TLC run that holds on the changed facts (it runs the rule alone, with no reachability checks, so it cannot end as `UNREACHABLE`).
 - Real Python must agree, on a still folder with `record.json` generation 1 and `usage/events.jsonl` generation 2: the real `bundle` refuses it, and the copy's `bundle` exports 2 exchanges for 1 recorded request.
+
+Each miss prints a `MISSED` line and the run ends with `PROVE FAILED` (exit 1), which names every missed seed and also says so when the baseline changed.
 
 | Seed | Step deleted from the copy | How `check.py` notices | Replayed on |
 | --- | --- | --- | --- |
