@@ -66,6 +66,7 @@ The script removes everything it creates except `.verify/`. It builds no Docker 
 ## Gotchas
 
 - Docker is not run. A stand-in `docker` on `PATH` answers every call with one image ID, so `harness_build` proves validation, source capture and the saved record, not the image. Building the same harness twice in one state directory fails at the stand-in, not in the CLI.
+- No command runs unbounded. One that is still running after 600 seconds is killed and recorded as exit 124, which fails its step; the loopback evaluator drops a request socket that stays silent for 30 seconds.
 - On Python 3.13, `tests/test_client_https.py` fails (its disposable certificates do not pass that version's strict X.509 checks). Run `UV_PYTHON=3.12 make verify`.
 - macOS keeps `TMPDIR` behind the `/var` symlink and source capture refuses a symlinked ancestor. `script/verify.py` resolves `TMPDIR` for itself; plain `make check` needs `TMPDIR=$(cd "$TMPDIR" && pwd -P) make check`.
 - The remote commands take no URL flag. They read `OPENRSI_EVALUATOR_URL`, and plain HTTP is accepted only for loopback hosts.
