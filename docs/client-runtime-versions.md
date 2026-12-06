@@ -46,8 +46,21 @@ tested Dungeness pin, not Dungeness main independently. Never replace the client
 or runtime during an active run. Preserve saved evidence, requests and receipts.
 An update does not authorize a paid retry or resume an ended research process.
 
-The current default is `27b62cbd5cc6174c6284e33365df34139851503b`.
-This revision removes the HTTP client’s separate 600-second read timeout, so
+The current default is `3c8083b2419e5c718ef79617d6d8640cdc0c1f77`.
+This revision uses actual dollar spending and four simultaneous model requests
+by default, with a bounded wait queue. Explicit token caps retain their bounded-mode
+admission guard; no token cap means no token holds. In-flight dollar overshoot is
+accounted in full, as described in [funding and scoring](funding-and-scoring.md).
+Output limits remain opt-in, and disconnected queued requests are not dispatched.
+
+The hosted verifier must accept both the old `bounded-model-admission-v1` contract
+and the new `actual-spend-admission-v1` plus `bounded-token-admission-v1` contracts
+before its runtime pin changes. Existing clients and saved local evidence remain
+supported; updating this local pin does not upgrade the hosted service. There is
+no API or receipt-format change and no need to rerun completed local tests merely
+because the hosted runtime is updated.
+
+It also removes the HTTP client’s separate 600-second read timeout, so
 slow provider responses follow the gateway’s bounded absolute request deadline.
 The 30-second connection timeout and budget controls remain enforced.
 It also retains recovery from confirmed Claude provider rate-limit rejections without
