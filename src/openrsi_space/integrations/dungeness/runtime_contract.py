@@ -46,10 +46,11 @@ def require_capabilities(root: Path, *required: str) -> None:
                 "`dungeness capabilities` before retrying. See "
                 "https://github.com/Layr-Labs/openrsi-space/blob/main/docs/client-runtime-versions.md."
             )
+        from openrsi_space.integrations.dungeness.managed_runtime import REVISION
         raise OpenRSIError(
             "Dungeness lacks required native capabilities: " + ", ".join(missing) +
-            ". Install a compatible runtime and repin it. Start with a fresh checkout: "
-            "git clone https://github.com/Layr-Labs/dungeness.git ./dungeness-compatible && git -C ./dungeness-compatible checkout --detach 08e8f7ddc3d87a1ec88e92052d28561ec27411e6. "
+            ". Install a compatible runtime and repin it. Start with a fresh checkout of this client's tested pin: "
+            f"git clone https://github.com/Layr-Labs/dungeness.git ./dungeness-compatible && git -C ./dungeness-compatible checkout --detach {REVISION}. "
             "Check `dungeness capabilities` and `dungeness providers` in that checkout. "
             "Retry with --dungeness pointing to that checkout. "
             "See https://github.com/Layr-Labs/openrsi-space/blob/main/docs/client-runtime-versions.md "

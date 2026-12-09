@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
+import hashlib
 import importlib.util
 import io
 import json
@@ -15,10 +17,30 @@ from pathlib import Path
 from openrsi_space.challenge.paths import PROBLEM_SET as ROOT
 
 REPOSITORY_ROOT = ROOT / "ecdsa-fail"
+# benchmark-sh is the stateless gateway-mediated scorer; the historical
+# experiment-bin sidecar still keeps its own submission ledger and events.
 SERVERS = (
     REPOSITORY_ROOT / "verifiers/benchmark-sh/serve.py",
     REPOSITORY_ROOT / "verifiers/experiment-bin/serve.py",
 )
+
+
+def gateway_digest(files: dict[str, str]) -> str:
+    """The digest Dungeness's gateway checks before retaining a passing candidate."""
+    checksum = hashlib.sha256()
+    for name, text in sorted(files.items()):
+        checksum.update(name.encode("utf-8") + b"\0" + text.encode("utf-8") + b"\0")
+    return checksum.hexdigest()
+
+
+def tar_archive(files: dict[str, bytes]) -> bytes:
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        for filename, raw in files.items():
+            member = tarfile.TarInfo(filename)
+            member.size = len(raw)
+            tar.addfile(member, io.BytesIO(raw))
+    return archive.getvalue()
 
 
 def load_server(path: Path, name: str) -> object:
@@ -60,77 +82,69 @@ class EvaluatorUsageEventTests(unittest.TestCase):
             handler.rfile = io.BytesIO(source)
             replies = []
             handler._reply = lambda code, body: replies.append((code, body))
-            with tempfile.TemporaryDirectory() as retained, patch.object(module, 'USAGE_DIR', Path(retained)), patch.object(module, '_record') as record:
-                handler.do_POST()
+            handler.do_POST()
             code, body = replies.pop()
             self.assertEqual(code, 200)
             if expected:
                 finding = {'path': name, 'rule': expected, 'line': 1}
                 self.assertEqual(body['status'], 'screen_rejected')
                 self.assertEqual(body['screening_findings'], [finding])
-                self.assertEqual(record.call_args.args[0]['screening_findings'], [finding])
                 self.assertIn('outside', body['detail'])
                 self.assertNotIn('private note text', json.dumps(body))
                 grade.score_candidate.assert_not_called()
             else:
                 self.assertEqual(body['status'], 'ok')
+                self.assertEqual(body['retained_candidate']['files'], {'mod.rs': 'fn build() {}'})
                 grade.score_candidate.assert_called_once()
 
-    def test_passing_sources_survive_later_invalid_candidate_and_deduplicate(self):
+    def test_passing_responses_carry_exact_sources_for_gateway_retention(self):
+        # The gateway verifies and persists these snapshots; the sidecar keeps no run state.
         from unittest.mock import Mock
         grade = types.ModuleType('grade')
         grade.score_candidate = Mock()
         with patch.dict(sys.modules, {'grade': grade}):
             module = load_server(SERVERS[0], 'passing_snapshot_server')
-        with tempfile.TemporaryDirectory() as temporary, patch.object(module, '_record') as record:
-            module.USAGE_DIR = Path(temporary)
-            digests = []
-            for code, score, status in [('first', 100, 'ok'), ('best', 50, 'ok'),
-                                         ('best', 50, 'ok'), ('broken', 1e18, 'invalid')]:
-                raw = ('// ' + code).encode()
-                archive = io.BytesIO()
-                with tarfile.open(fileobj=archive, mode='w') as tar:
-                    member = tarfile.TarInfo('mod.rs'); member.size = len(raw)
-                    tar.addfile(member, io.BytesIO(raw))
-                source = archive.getvalue()
-                grade.score_candidate.return_value = {'status': status, 'score': score,
-                    'avg_toffoli': score / 2, 'peak_qubits': 2}
-                handler = object.__new__(module.Handler)
-                handler.path = '/score'; handler.headers = {'content-length': str(len(source))}
-                handler.rfile = io.BytesIO(source); replies = []
-                handler._reply = lambda code, body: replies.append((code, body))
-                handler.do_POST()
-                http, body = replies.pop(); self.assertEqual(http, 200)
-                digests.append(body['candidate_sha256'])
-                path = module.USAGE_DIR / 'passing-candidates' / (digests[-1] + '.json')
-                self.assertEqual(path.exists(), status == 'ok')
-                if status == 'ok':
-                    self.assertEqual(json.loads(path.read_text())['files'], {'mod.rs': raw.decode()})
-                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(digests[1], digests[2])
-            self.assertEqual(len(list((module.USAGE_DIR / 'passing-candidates').iterdir())), 2)
-            self.assertEqual(module._best_score, 50)
+        self.assertEqual(module.SIDECAR_CONTRACT, 'stateless-evaluator-v1')
+        for state in ('USAGE_DIR', '_record', '_submissions', '_best_score'):
+            self.assertFalse(hasattr(module, state), state)
+        digests = []
+        for code, score, status in [('first', 100, 'ok'), ('best', 50, 'ok'),
+                                     ('best', 50, 'ok'), ('broken', 1e18, 'invalid')]:
+            raw = ('// ' + code).encode()
+            source = tar_archive({'mod.rs': raw})
+            grade.score_candidate.return_value = {'status': status, 'score': score,
+                'avg_toffoli': score / 2, 'peak_qubits': 2}
+            handler = object.__new__(module.Handler)
+            handler.path = '/score'; handler.headers = {'content-length': str(len(source))}
+            handler.rfile = io.BytesIO(source); replies = []
+            handler._reply = lambda code, body: replies.append((code, body))
+            handler.do_POST()
+            http, body = replies.pop(); self.assertEqual(http, 200)
+            digests.append(body['candidate_sha256'])
+            if status == 'ok':
+                files = {'mod.rs': raw.decode()}
+                self.assertEqual(body['retained_candidate'], {
+                    'schema_version': 1, 'candidate_sha256': digests[-1], 'files': files})
+                self.assertEqual(gateway_digest(files), digests[-1])
+            else:
+                self.assertNotIn('retained_candidate', body)
+        self.assertEqual(digests[1], digests[2])
+        self.assertEqual(len(set(digests)), 3)
 
-    def test_retention_failure_does_not_claim_a_retained_passing_evaluation(self):
+    def test_snapshot_failure_does_not_report_a_passing_evaluation(self):
         from unittest.mock import Mock
         grade = types.ModuleType('grade')
         grade.score_candidate = Mock(return_value={'status': 'ok', 'score': 42,
                                                    'avg_toffoli': 21, 'peak_qubits': 2})
         with patch.dict(sys.modules, {'grade': grade}):
             module = load_server(SERVERS[0], 'retention_failure_server')
-        archive = io.BytesIO()
-        with tarfile.open(fileobj=archive, mode='w') as tar:
-            member = tarfile.TarInfo('mod.rs'); member.size = 2
-            tar.addfile(member, io.BytesIO(b'//'))
-        raw = archive.getvalue()
+        raw = tar_archive({'mod.rs': b'//'})
         handler = object.__new__(module.Handler)
         handler.path = '/score'; handler.headers = {'content-length': str(len(raw))}
         handler.rfile = io.BytesIO(raw); handler._reply = Mock()
-        with patch.object(module, '_retain_candidate', side_effect=OSError('disk full')), patch.object(module, '_record') as record:
+        with patch.object(module, '_retained_candidate_document', side_effect=OSError('disk full')):
             handler.do_POST()
-        self.assertEqual(handler._reply.call_args.args[0], 500)
-        self.assertEqual(record.call_args.args[0]['status'], 'error')
-        self.assertIsNone(module._best_score)
+        self.assertEqual(handler._reply.call_args.args, (500, {'error': 'scoring failed'}))
 
     def test_invalid_score_response_exposes_bounded_stdout_and_stderr(self) -> None:
         grade = types.ModuleType('grade')
@@ -153,7 +167,7 @@ class EvaluatorUsageEventTests(unittest.TestCase):
                     ('', ''),
                 ):
                     with self.subTest(path=path, stdout=stdout[-60:], stderr=stderr[-60:]):
-                        grade.score_candidate = lambda _: {
+                        grade.score_candidate = lambda *_args, **_kwargs: {
                             'status': 'invalid', 'score': 1e18,
                             'avg_toffoli': None, 'peak_qubits': None,
                             'stdout_tail': stdout, 'stderr_tail': stderr}
@@ -163,7 +177,9 @@ class EvaluatorUsageEventTests(unittest.TestCase):
                         handler.rfile = io.BytesIO(source)
                         replies = []
                         handler._reply = lambda code, body: replies.append((code, body))
-                        with patch.object(module, '_record'):
+                        ledger = (patch.object(module, '_record') if hasattr(module, '_record')
+                                  else nullcontext())
+                        with ledger:
                             handler.do_POST()
                         code, body = replies.pop()
                         self.assertEqual(code, 200)
@@ -180,7 +196,7 @@ class EvaluatorUsageEventTests(unittest.TestCase):
         original_grade = sys.modules.get("grade")
         sys.modules["grade"] = types.ModuleType("grade")
         try:
-            for index, path in enumerate(SERVERS):
+            for index, path in enumerate(SERVERS[1:], 1):
                 with self.subTest(path=path), tempfile.TemporaryDirectory() as directory:
                     module = load_server(path, f"evaluator_server_{index}")
                     usage = Path(directory)

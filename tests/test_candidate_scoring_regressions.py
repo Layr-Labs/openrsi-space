@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import io
 import json
 import os
@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from hypothesis import given, strategies as st
 
 from openrsi_space.harnesses import executable
-from test_ecdsa_evaluator_usage_events import SERVERS, load_server
+from test_ecdsa_evaluator_usage_events import SERVERS, gateway_digest, load_server
 from regression_settings import REGRESSION_EXAMPLE_SETTINGS, install_temporary_hypothesis_storage
 
 
@@ -53,15 +53,22 @@ def _evaluator(path, usage, scorer):
         patch.dict(sys.modules, {"grade": Mock(INVALID_SCORE=INVALID_SCORE, score_candidate=scorer)}),
     ):
         module = load_server(path, "openrsi_evaluator_regression_fixture")
-    with patch.object(module, "USAGE_DIR", usage):
+    with ExitStack() as stack:
+        # Only the historical sidecar owns a usage directory; benchmark-sh is stateless.
+        if hasattr(module, "USAGE_DIR"):
+            stack.enter_context(patch.object(module, "USAGE_DIR", usage))
         yield module
+
+
+def _ledger(module):
+    return patch.object(module, "_record") if hasattr(module, "_record") else nullcontext()
 
 
 class CandidateScoringTests(unittest.TestCase):
     @REGRESSION_EXAMPLE_SETTINGS
     @given(files=st.dictionaries(EVALUATOR_NAMES, SOURCE_TEXT, min_size=1, max_size=4),
            score=st.integers(min_value=1, max_value=1000))
-    def test_osp_008_retains_all_distinct_passing_candidates(self, files, score):
+    def test_osp_008_returns_every_distinct_passing_candidate_for_gateway_retention(self, files, score):
         candidates = [
             ({f"src/{name}.rs": text for name, text in files.items()}, score + 1, "ok"),
             ({"best.rs": "// ß"}, score, "ok"),
@@ -74,24 +81,24 @@ class CandidateScoringTests(unittest.TestCase):
                 {"status": status, "score": result, "avg_toffoli": None, "peak_qubits": None}
                 for _, result, status in candidates
             ])
-            expected = {}
-            with _evaluator(SERVERS[0], usage, scorer) as module, patch.object(module, "_record"):
+            retained = {}
+            with _evaluator(SERVERS[0], usage, scorer) as module:
                 for candidate, _, status in candidates:
                     code, response = _score_response(module, _candidate_archive({
                         name: text.encode("utf-8") for name, text in candidate.items()
                     }))
                     self.assertEqual((code, response["status"]), (200, status))
                     if status == "ok":
-                        expected[response["candidate_sha256"]] = candidate
-            self.assertEqual(len(expected), 2)
-            retained = {
-                path.stem: json.loads(path.read_text(encoding="utf-8"))
-                for path in (usage / "passing-candidates").glob("*.json")
-            }
-            self.assertEqual(len(retained), len(expected))
-            for candidate_digest, candidate in expected.items():
-                self.assertEqual(retained[candidate_digest]["candidate_sha256"], candidate_digest)
-                self.assertEqual(retained[candidate_digest]["files"], candidate)
+                        snapshot = response["retained_candidate"]
+                        self.assertEqual(snapshot["files"], candidate)
+                        self.assertEqual(snapshot["candidate_sha256"], response["candidate_sha256"])
+                        # The gateway refuses a snapshot whose canonical digest differs.
+                        self.assertEqual(gateway_digest(snapshot["files"]), response["candidate_sha256"])
+                        retained[response["candidate_sha256"]] = candidate
+                    else:
+                        self.assertNotIn("retained_candidate", response)
+            self.assertEqual(len(retained), 2)
+            self.assertEqual(list(usage.iterdir()), [])
 
     @REGRESSION_EXAMPLE_SETTINGS
     @given(success=st.booleans(), stdout=EVALUATOR_NAMES,
@@ -109,7 +116,7 @@ class CandidateScoringTests(unittest.TestCase):
                     "status": status, "score": score, "avg_toffoli": None, "peak_qubits": None,
                     "stdout_tail": stdout, "stderr_tail": stderr,
                 })
-                with _evaluator(path, Path(temporary), scorer) as module, patch.object(module, "_record"):
+                with _evaluator(path, Path(temporary), scorer) as module, _ledger(module):
                     code, response = _score_response(module, source)
                 self.assertEqual((code, response["status"], response["score"]), (200, status, score))
                 if success:
@@ -131,7 +138,25 @@ class CandidateScoringTests(unittest.TestCase):
         counters = {"model_requests": model_requests, "normalized_usd": microdollars / 1_000_000}
         status = "ok" if success else "invalid"
         raw = b"fn candidate() {}"
-        for path, source in zip(SERVERS, (_candidate_archive({"mod.rs": raw}), raw), strict=True):
+        with tempfile.TemporaryDirectory() as temporary:
+            usage = Path(temporary)
+            (usage / ".event-token").write_text(token + "\n", encoding="utf-8")
+            scorer = Mock(return_value={
+                "status": status, "score": 14 if success else INVALID_SCORE,
+                "avg_toffoli": 7 if success else None, "peak_qubits": 2 if success else None,
+            })
+            with (
+                _evaluator(SERVERS[0], usage, scorer) as module,
+                patch.dict("os.environ", {"DUNGENESS_EVENT_URL": "https://offline.invalid/internal/events",
+                                          "TESTBED_USAGE_DIR": str(usage)}),
+                patch("urllib.request.urlopen", side_effect=AssertionError("no events")) as send,
+            ):
+                code, response = _score_response(module, _candidate_archive({"mod.rs": raw}))
+            self.assertEqual((code, response["status"]), (200, status))
+            send.assert_not_called()
+            self.assertNotIn(token, json.dumps(response))
+            self.assertEqual(sorted(p.name for p in usage.iterdir()), [".event-token"])
+        for path, source in zip(SERVERS[1:], (raw,), strict=True):
             with tempfile.TemporaryDirectory() as temporary:
                 usage = Path(temporary)
                 usage.chmod(0o755)
@@ -179,11 +204,10 @@ class CandidateScoringTests(unittest.TestCase):
             scorer = Mock(return_value={
                 "status": "ok", "score": 5, "avg_toffoli": 5, "peak_qubits": 1,
             })
-            with _evaluator(SERVERS[0], Path(temporary), scorer) as module, patch.object(module, "_record") as record:
+            with _evaluator(SERVERS[0], Path(temporary), scorer) as module:
                 code, response = _score_response(module, _candidate_archive({**valid, invalid_path: bad_content}))
                 self.assertEqual((code, response["status"]), (200, "screen_rejected"))
                 self.assertEqual(response.get("screening_findings"), expected)
-                self.assertEqual(record.call_args.args[0].get("screening_findings"), expected)
                 self.assertIn("UTF-8 .rs files", response.get("detail", ""))
                 self.assertNotIn("synthetic candidate note", json.dumps(response))
                 scorer.assert_not_called()
