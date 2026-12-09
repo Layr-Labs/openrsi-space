@@ -19,6 +19,68 @@ def policy():
 
 
 class ModelRegistryTests(unittest.TestCase):
+    def test_bedrock_claude_aliases_use_only_the_native_messages_route(self):
+        claude = {name for identity in MODELS for provider, name in identity.local_routes
+                  if provider == 'amazon-bedrock-claude'}
+        self.assertEqual(len(claude), 7 * 6)  # Seven pinned Claude models, six profile prefixes.
+        # The OpenAI-compatible route cannot serve Claude, so it must not be advertised as evidence.
+        runtime = {name for identity in MODELS for provider, name in identity.local_routes
+                   if provider == 'amazon-bedrock-runtime'}
+        self.assertEqual(runtime, {'us.openai.gpt-6-astra'})
+        advertised = {(route['provider'], route['name']) for group in public_policy()['equivalences']
+                      for route in group['local'] if route['provider'].startswith('amazon-bedrock')}
+        self.assertEqual(advertised, {('amazon-bedrock-claude', name) for name in claude}
+                         | {('amazon-bedrock-runtime', 'us.openai.gpt-6-astra')})
+
+    def test_bedrock_claude_profiles_share_exact_model_identity_and_reference_cost(self):
+        for identity in MODELS:
+            for provider, name in identity.local_routes:
+                if provider != 'amazon-bedrock-claude':
+                    continue
+                local = dict(provider=provider, name=name, reasoning_effort='high')
+                remote = dict(provider='openrouter', name=identity.canonical_id, reasoning_effort='high')
+                with self.subTest(provider=provider, name=name), patch(
+                        'openrsi_space.client.model_preflight.transport.fetch',
+                        return_value=json.dumps(policy())):
+                    self.assertEqual(check([local], pricing_schedule()), [remote])
+                    self.assertEqual(model_binding([local]), model_binding([remote]))
+                    for tokens in (1000, 300001):
+                        usage = dict(input_tokens=tokens, output_tokens=100,
+                                     cached_read_tokens=200, cache_write_tokens=0)
+                        self.assertEqual(credits(usage, local), credits(usage, remote))
+
+    def test_bedrock_claude_cache_duration_and_context_costs(self):
+        for family in ('opus', 'sonnet', 'haiku'):
+            local = dict(provider='amazon-bedrock-claude', name=f'global.anthropic.claude-{family}-5-5')
+            direct = dict(provider='anthropic', name=f'claude-{family}-5-5')
+            for tokens in (100000, 100001, 300001):
+                usage = dict(input_tokens=tokens, output_tokens=1000, cached_read_tokens=20000,
+                             cache_write_tokens=30000, cache_write_1h_tokens=10000)
+                self.assertEqual(credits(usage, local), credits(usage, direct))
+
+    def test_bedrock_claude_aliases_do_not_accept_unknown_models_or_bypass_policy(self):
+        local = dict(provider='amazon-bedrock-claude', name='us.anthropic.claude-opus-5-5',
+                     reasoning_effort='high')
+        remote = dict(provider='openrouter', name='anthropic/claude-opus-5.5',
+                      reasoning_effort='high')
+        for changed in (
+            {**local, 'reasoning_effort': 'medium'},
+            {**local, 'name': 'us.anthropic.claude-opus-5'},
+            {**local, 'name': 'us.anthropic.claude-opus-5-5-latest'},
+            {**local, 'name': 'attacker.anthropic.claude-opus-5-5'},
+            {**local, 'name': 'arn:aws:bedrock:us-east-1:123:custom-model/claude-opus-5-5'},
+            {**local, 'provider': 'unregistered-bedrock-proxy'},
+        ):
+            self.assertNotEqual(model_binding([changed]), model_binding([remote]))
+        old_policy = policy()
+        for group in old_policy['local_evidence_models']['equivalences']:
+            group['local'] = [route for route in group['local']
+                              if not route['provider'].startswith('amazon-bedrock')]
+        with patch('openrsi_space.client.model_preflight.transport.fetch',
+                   return_value=json.dumps(old_policy)):
+            with self.assertRaisesRegex(OpenRSIError, 'does not currently support'):
+                check([local], pricing_schedule())
+
     def test_bedrock_astra_evidence_requires_exact_identity_effort_and_server_policy(self):
         local = dict(provider='amazon-bedrock-runtime', name='us.openai.gpt-6-astra',
                      reasoning_effort='medium')
