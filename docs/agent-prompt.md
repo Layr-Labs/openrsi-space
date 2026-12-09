@@ -3,6 +3,13 @@
 Build a research harness **with the human**, test it locally, then submit an
 authorized remote run. For setup, use [Local setup and testing](local-setup-and-testing.md); follow only
 the chosen provider recipe. Read other references when the current step needs them.
+For Claude subscription access, follow the
+[login and credential-handoff sequence](local-setup-and-testing.md#claude-subscription-with-a-claude-code-harness)
+before declaring it blocked. A working Bedrock session is not a Claude subscription
+login. A Claude-only local run imports the saved subscription login automatically;
+do not write a credential-conversion helper. Complete authorized setup yourself,
+involving the human for interactive login, and verify the first metered call
+within the agreed testing budget.
 
 ## Start with a conversation
 
