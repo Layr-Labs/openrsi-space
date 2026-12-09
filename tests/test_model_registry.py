@@ -19,10 +19,23 @@ def policy():
 
 
 class ModelRegistryTests(unittest.TestCase):
+    def test_bedrock_claude_aliases_use_only_the_native_messages_route(self):
+        claude = {name for identity in MODELS for provider, name in identity.local_routes
+                  if provider == 'amazon-bedrock-claude'}
+        self.assertEqual(len(claude), 7 * 6)  # Seven pinned Claude models, six profile prefixes.
+        # The OpenAI-compatible route cannot serve Claude, so it must not be advertised as evidence.
+        runtime = {name for identity in MODELS for provider, name in identity.local_routes
+                   if provider == 'amazon-bedrock-runtime'}
+        self.assertEqual(runtime, {'us.openai.gpt-6-astra'})
+        advertised = {(route['provider'], route['name']) for group in public_policy()['equivalences']
+                      for route in group['local'] if route['provider'].startswith('amazon-bedrock')}
+        self.assertEqual(advertised, {('amazon-bedrock-claude', name) for name in claude}
+                         | {('amazon-bedrock-runtime', 'us.openai.gpt-6-astra')})
+
     def test_bedrock_claude_profiles_share_exact_model_identity_and_reference_cost(self):
         for identity in MODELS:
             for provider, name in identity.local_routes:
-                if provider not in {'amazon-bedrock-runtime', 'amazon-bedrock-claude'} or 'anthropic.' not in name:
+                if provider != 'amazon-bedrock-claude':
                     continue
                 local = dict(provider=provider, name=name, reasoning_effort='high')
                 remote = dict(provider='openrouter', name=identity.canonical_id, reasoning_effort='high')

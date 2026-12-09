@@ -74,7 +74,9 @@ Evidence matching derives Bedrock's documented regional profile prefixes from
 the known Claude model IDs. For example, both `us.anthropic.claude-opus-5-5`
 and `global.anthropic.claude-opus-5-5` identify `anthropic/claude-opus-5.5`.
 Model versions and reasoning effort must still match. A custom model ARN or an
-unknown endpoint cannot declare itself equivalent.
+unknown endpoint cannot declare itself equivalent. These Claude aliases apply only
+to `amazon-bedrock-claude`; the OpenAI-compatible `amazon-bedrock-runtime` route
+keeps only its registered models, such as `us.openai.gpt-6-astra`.
 This identity rule does not route network traffic. The Dungeness registry
 separately pins the endpoint and protocol; the verifier advertises which aliases
 it accepts. An older verifier remains unsupported until its policy is updated.

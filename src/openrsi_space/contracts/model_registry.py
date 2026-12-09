@@ -87,7 +87,9 @@ MODELS = (
 # special equivalence for every model/profile pair. This does not promise that
 # AWS offers every profile in an account or region, or enable a new endpoint.
 # https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions
-BEDROCK_CLAUDE_ROUTES = ('amazon-bedrock-runtime', 'amazon-bedrock-claude')
+# Only the native Messages route serves Claude. The OpenAI-compatible
+# `amazon-bedrock-runtime` route keeps just its explicitly registered models.
+BEDROCK_CLAUDE_ROUTES = ('amazon-bedrock-claude',)
 BEDROCK_PROFILE_PREFIXES = ('', 'global.', 'us.', 'eu.', 'jp.', 'au.')
 
 
