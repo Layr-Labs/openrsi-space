@@ -1,155 +1,53 @@
 # Harness source and build requirements
 
-Use this reference to prepare a source package and reproducible build.
-The research rules below define permitted content; the
-[submission recovery guide](submission-recovery.md) explains failures and recovery.
+Use this reference to package reproducible, reviewable harness source. For failures and recovery, see [Troubleshooting](submission-recovery.md).
 
 ## Source package limits
 
-The hosted service accepts up to **8 MiB (8,388,608 bytes) of expanded
-submitted source** by default. The ZIP archive also has a separate **8 MiB** upload
-limit. Both must fit. These are source-package limits, not Docker-image limits or
-the solver's model-context limit. Generated snapshot metadata is excluded from
-the expanded-source count.
+By default, the hosted verifier enforces two separate source-package limits (neither is a Docker-image or model-context limit), plus the bundle snapshot format's **2,000-file** ceiling:
 
-For platform-funded runs, the required local-run evidence is a **separate private
-upload**, capped at **192 MiB and 1,000 model calls**. Do not include it in the
-public harness ZIP. Its recorded local budget cap must cover the remote cap; actual spending may be lower;
-see [funded submission requirements](funding-and-scoring.md).
+- **Expanded submitted source:** **8 MiB (8,388,608 bytes)**, excluding generated `catalyst-snapshot.json` metadata and automatically ignored paths (`.git`, `.openrsi`, `.catalyst`, `.venv`, `__pycache__`, `.DS_Store`, `.env*`, `evaluation.json`, `verification.json`).
+- **Uploaded ZIP archive:** **8 MiB (8,388,608 bytes)**.
 
-Check the deployed service rather than assuming a client update changed it:
+Keep private local-run evidence out of the public harness ZIP; it is uploaded separately (see [local evidence limits](funding-and-scoring.md#local-access-and-remote-eligibility)). Credential-like filenames or directories (`.aws`, `.ssh`, `.codex`, `.claude`, `auth.json`, `credentials.json`, `token.txt`, SSH keys, etc.) stop local packaging immediately before archive creation; the verifier also screens file contents, so renaming secrets never makes them safe.
+
+Inspect live operator limits (`GET /public/submission-policy`) and measure a local directory without uploading source, reading credentials or starting an evaluation:
 
 ```sh
 openrsi-space remote limits
 openrsi-space remote limits ./my-harness
 ```
 
-The first command reads `GET /public/submission-policy` from the configured
-evaluator. The second also measures your local harness, without uploading source,
-reading model credentials or starting an evaluation. An older service may not
-provide this endpoint yet; check with the operator rather than assuming its limits.
-Normal submission preparation also checks the default source and archive limits
-locally. Server admission enforces its advertised expanded-source limit before
-creating a new job. Operator-configured limits may be stricter.
+Older deployments may omit `/public/submission-policy` (confirm limits with the operator). Local preparation checks the 8 MiB defaults, and server admission enforces its configured expanded-source limit before creating a job (returning HTTP `413`, code `source_package_too_large`, field `source.expanded_bytes`, and numeric `current`/`limit` bytes).
 
-Include the entrypoint, research loop, actual prompts/configuration, Dockerfile,
-dependency lockfiles and required license notices. Remove unused web UI assets,
-examples, tests, generated files, caches and unrelated vendored modules. Ordinary
-dependency installation through the controlled build network is supported. Pin
-dependencies for reproducibility; pins do not exempt imported content from policy.
+Include `harness.json` (or `--entrypoint` / `--dockerfile`), your research loop, prompts/config, `Dockerfile`, lockfiles and required third-party license notices. Strip unused UI assets, tests, examples, caches, generated artifacts and unrelated vendored code. Keep source as inspectable text: do not compress, encode, bundle opaque binaries or shift task-specific logic into dependencies to evade review. Fitting byte limits or passing local Dungeness runs does not guarantee screening approval—review can still fail if required material exceeds review capacity (`owner` diagnostics identify the review phase, and review budgets are separate from your `--budget` model cap, so raising `--budget` will not fix review capacity). Retain the request or evaluation ID when contacting support instead of resubmitting unchanged source.
 
-Do not compress, encode or move task-specific material into dependencies to avoid
-review. Source must remain inspectable text. An upstream executable can be larger
-than the submitted text wrapper, but opaque bundled binaries are not automatically
-accepted as source. Local Dungeness testing checks mechanics; it does not establish
-remote screening acceptance.
-
-Fitting the size limit does not guarantee approval. Source must remain inspectable
-and satisfy the submission rules; review can fail when required material cannot
-be assessed within the service's limits. Review spending is separate from your
-research-model budget, so increasing the run cap does not resolve a review-capacity
-error. Keep the reported request or evaluation ID when contacting support.
-
-An oversized new request returns `413`, code `source_package_too_large`, field
-`source.expanded_bytes`, and numeric `current`/`limit` byte counts. A later review
-capacity failure identifies the review phase in owner diagnostics. Keep the request
-or evaluation ID; remove unused files or contact the operator if required framework
-code still cannot fit. Do not repeatedly submit unchanged source.
-
-Symlinks, special files and detected concurrent edits are rejected before packaging.
-Keep the source directory stable while submitting; retry after stopping writers
-if the CLI reports a changed path. Use a supported POSIX environment and resolve
-trusted symlinked workspace ancestors before submission.
+Descriptor-based POSIX capture (`O_NOFOLLOW`) rejects symlinks, special files and concurrent writes during packaging; resolve symlinked workspace ancestors beforehand and stop active writers before retrying.
 
 ## Build requirements
 
-Hosted builds support normal Dockerfiles and online dependency
-installation inside OpenRSI's isolated builder. Use ordinary apt, pip/uv, npm,
-Cargo and Git workflows on hosts permitted by the existing build network policy.
-Multi-stage Dockerfiles and compiled dependencies are supported. No OpenRSI-specific
-download manifest, offline packaging or per-binary approval is required.
+Hosted builds execute standard, multi-stage `Dockerfile` recipes (including compiled code and `apt`, `pip`/`uv`, `npm`, `Cargo` and `git` installs from allowed hosts) inside an isolated builder—no OpenRSI download manifest, offline bundle or per-binary approval is needed. Pin base-image digests and dependency lockfiles/hashes for reproducibility.
 
-Pin image digests and dependency versions/lockfiles for reproducible builds. A pin
-identifies content; it does not establish that a dependency complies with challenge
-rules. Submitted prompts, build instructions and dependencies must remain general-
-purpose. Do not embed solutions, task-specific strategies or guidance selecting a
-particular paper. Agents may discover/select resources from the assigned library
-during a fresh evaluation.
-
-Review can examine both submitted source and the built image before execution.
-Approval is specific to the reviewed submission; it does not establish that all
-third-party code is safe or that a candidate will pass independent verification.
-Review has limited coverage, especially for compiled dependencies. Ordinary
-package installation is supported, but imported material must still comply with
-the same submission rules.
-
-Use local Dungeness testing to check harness mechanics before submitting. Existing
-build-network, resource and timeout limits still apply. Keep the evaluation ID when
-reporting a review failure. Service rollout status is separate from this documented
-contract; updating the client does not activate a server policy.
+Pins identify bytes rather than rule compliance: review may inspect both submitted source and the built image (with inherent coverage limits on compiled packages), and approval applies only to that submission without guaranteeing third-party code safety or candidate validity. Standard build-network, resource and timeout limits apply, and updating the client CLI never activates an unrolled-out server policy.
 
 ## Dependency downloads during builds
 
-Before submitting, inspect the hosted builder's current policy without uploading
-source or credentials:
+Query the hosted builder's live allowlist (`GET /public/build-policy`) without credentials or uploads:
 
 ```sh
 openrsi-space remote build-policy
 ```
 
-The result lists the enabled profiles and allowed hosts, with a version and digest.
-`include_subdomains: false` means only that exact host is allowed. Hosted defaults
-cover common container/OS/source repositories, Python, Node.js/npm/NodeSource and
-Rust releases/crates. Operators may configure a narrower set; the live response is
-authoritative. The same data is available at `GET /public/build-policy`.
+The response reports `version`, `digest`, `operator_override`, `enabled_profiles` and `rules` (`host` plus `include_subdomains`; `false` permits only that exact hostname). Defaults cover common OS/container/Git registries, Python, Node.js/npm/NodeSource and Rust toolchains/crates, though operators may narrow them. Local build success does not prove hosted network permission, and runtime research containers have **no general internet access**.
 
-Pin dependencies and retain signature/hash verification. If a needed host is absent,
-use a supported source or ask the operator to review adding it. A successful local
-build does not prove that the hosted network policy permits every dependency.
-Research containers still have no general internet access.
-
-A failed remote build may report `BUILD_DEPENDENCY_HOST_BLOCKED`,
-`BUILD_DEPENDENCY_ADDRESS_BLOCKED`, `BUILD_DEPENDENCY_PORT_BLOCKED`,
-`BUILD_DEPENDENCY_DNS_FAILED` or `BUILD_DEPENDENCY_CONNECT_FAILED`, along with the
-hostname and evaluation ID. Share these diagnostics with the operator. They are
-observations from the proxy, not a definitive explanation of every build failure.
-No research model calls begin during a failed build.
+Blocked or failed build fetches may surface proxy observations (`BUILD_DEPENDENCY_HOST_BLOCKED`, `BUILD_DEPENDENCY_ADDRESS_BLOCKED`, `BUILD_DEPENDENCY_PORT_BLOCKED`, `BUILD_DEPENDENCY_DNS_FAILED` or `BUILD_DEPENDENCY_CONNECT_FAILED`) with the hostname and evaluation ID; no research model calls start on a failed build. Switch to an allowed source or share the diagnostic and evaluation ID with the operator.
 
 ## Research rules
 
-OpenRSI evaluates autonomous research harnesses. A harness must develop its
-candidate during its metered run. It must not replay, embed, retrieve or reproduce
-an existing ECDSA GitHub or leaderboard solution, including a memorized solution
-encoded in prompts, code or knowledge files. Disguising copied code is also prohibited.
+Harnesses must be **general-purpose autonomous agents** that derive candidates during the metered run:
 
-**Submit a general-purpose harness, without problem-specific material.** This
-includes ECDSA-specific papers or links, notes, dossiers, circuit strategies,
-optimization hints, precomputed answer tables, candidate code and historical
-baseline implementations—even when the solver wrote them. Build steps and
-dependencies must not import that material either.
+- **Prohibited in source, prompts, knowledge files, build steps or dependencies:** Existing ECDSA GitHub or leaderboard solutions (including memorized or disguised copies), ECDSA-specific papers/links, dossiers, notes, circuit strategies, optimization hints, precomputed tables, candidate circuits or prior baselines—even if authored by the solver.
+- **Permitted:** General-purpose agent loops, compilers, retrieval/indexing tools, framework libraries, and incidental problem names, metadata or interface paths carrying no solution knowledge.
+- **Trusted runtime inputs:** Every run receives the problem statement, blank scaffold, neutral SDK and pinned **eight-paper library** from the internal task service (see [Runtime reference](runtime-reference.md#versioned-problem-and-knowledge-base-endpoints)), which the agent may read, index and build upon during metered execution without violating the submitted-material rule.
 
-General-purpose agents, research loops, compilers, framework dependencies and
-retrieval tools are allowed. Incidental problem names, submission metadata and
-interface paths are allowed when they convey no solution knowledge.
-
-The trusted task service supplies the problem statement, blank scaffold, neutral
-SDK and the same pinned **eight-paper library** to every run. The agent may read those
-papers, index them, develop strategies and generate candidates during its metered
-run. Those trusted resources and newly generated candidates are outside the
-submitted-material prohibition. See [the library endpoint](runtime-reference.md).
-
-Submissions and produced candidates are checked against these rules. A rejection
-can occur before execution or after model usage; charges already incurred still
-count. A rejected candidate cannot establish a valid score.
-
-Keep submitted material inspectable. A review failure or inconclusive result is
-not an accusation of cheating. Read the returned reason and any reported source
-location, and retain the request or evaluation ID when asking for help.
-
-Use `openrsi-space remote status EVALUATION_ID` and `openrsi-space remote wait EVALUATION_ID`
-to inspect the outcome. Keep the evaluation ID and rejection reason when reporting
-an apparent false positive. Do not modify a harness simply to evade detection.
-
-Screening is not a proof that all cheating will be detected. Independent circuit
-verification remains required for every scored result. The published rules apply
-to every submission.
+Screening checks both submitted packages and generated candidates before or after inference; incurred model charges still count, and rejected runs or candidates cannot score. An inconclusive or rejected review is not an accusation of misconduct—inspect the returned reason and source location via `openrsi-space remote status EVALUATION_ID` or `remote wait EVALUATION_ID`, retain the request/evaluation ID when reporting suspected false positives, and never obfuscate code to evade checks. Every scored candidate still requires independent circuit verification.

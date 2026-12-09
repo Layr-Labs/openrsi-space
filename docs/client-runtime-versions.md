@@ -1,143 +1,117 @@
 # Client and runtime compatibility
 
-Before a new run, use `openrsi-space problem current` to discover the evaluator's
-active release and exact problem digest. If it reports a mismatch, explain it
-and ask before updating the client. Use the discovered `--problem-release` for
-both local and remote runs. A release tag alone is not enough to establish an exact match.
+Before starting a new run, run `openrsi-space problem current` to check the evaluator's
+active release and exact problem-manifest digest. Use the discovered `--problem-release`
+for both local and remote runs (a release tag alone does not prove an exact digest
+match); if `installed` is `false`, explain the mismatch and ask before updating the
+client.
 
-Existing runs, local evidence and receipts retain their original identities.
-Do not edit them to match a newer problem or retry an old operation with a new
-request ID. A client update does not change a running evaluation.
+Existing runs, local evidence, pending requests, and receipts keep their original
+identities permanently. Never edit saved artifacts to match a newer release, replace the
+client or runtime during an active run, or retry a saved operation with a new request
+ID; updating the client or local runtime pin never upgrades the hosted verifier, resumes
+an ended research process, or authorizes a paid retry.
 
 ## Current submission client
 
-Yukon pins its receipt-checking revision. That checkout can contain an older
-submission client. Follow the [separate-client setup](solver-guide.md#install-the-current-submission-cli)
-and invoke `openrsi-space` directly from the benchmark directory. Keep Yukon's
-receipt checker pinned; do not reset the benchmark checkout to upgrade the client.
+Yukon pins its receipt-checking checkout, which can contain an older submission client.
+Follow the [separate-client setup](solver-guide.md#install-the-current-submission-cli)
+and invoke the standalone `openrsi-space` binary from the benchmark directory while
+keeping Yukon's receipt checker pinned.
 
 ## Check for updates
 
-Before a new run or when diagnosing a possible platform issue, compare the
-installed client's Git revision with the matching environment's published main:
+Before a new run or when diagnosing a platform issue, compare the installed client's Git
+commit with `main` in the matching repository:
 
 ```sh
 git ls-remote https://github.com/Layr-Labs/openrsi-space.git refs/heads/main
 ```
 
-Read the installed revision from the installation record or the installed package's
-`direct_url.json` field `vcs_info.commit_id`. For a source installation, use that
-checkout's HEAD and note local modifications. `--version` alone does not identify
-the revision. Read only the revision, not full installation metadata, which may
-contain private URLs. If the revision or network check is unavailable, report
-“update status unknown”; this does not require a Yukon key or invalidate a run.
+Read only the commit ID from the installed package's `direct_url.json`
+(`vcs_info.commit_id`) or installation record—never dump full installation metadata,
+which may contain private URLs. For a source checkout, inspect `HEAD` and note local
+changes (`--version` alone does not identify the commit). If the commit or network check
+is unavailable, report "update status unknown"; this requires no Yukon key and does not
+invalidate a run.
 
-Different commits do not by themselves prove an update is needed: confirm the
-repository/environment and inspect relevant changes. Tell the human what the
-update fixes and ask before replacing an existing installation, unless they
-already authorized that update. After approval, run:
+Different commits do not automatically require an upgrade: inspect relevant changes,
+explain what the update fixes, and ask for approval (unless already authorized) before
+running:
 
 ```sh
 uv tool install --force --refresh "git+https://github.com/Layr-Labs/openrsi-space.git@main"
 ```
 
-Record the installed revision and rerun preparation checks. Use the client's
-tested Dungeness pin, not Dungeness main independently. Never replace the client
-or runtime during an active run. Preserve saved evidence, requests and receipts.
-An update does not authorize a paid retry or resume an ended research process.
+Record the new revision, rerun `--prepare-only` checks, and use the client's tested
+Dungeness pin rather than tracking Dungeness `main` independently.
 
 The current default is `b578c04e9a32cbd717815730fa8eafb2a1f51e5f`.
-It routes `evaluate` through the gateway (`/evaluator/status` and
-`/evaluator/score`). The gateway now owns the submission limit, the ordered
-`evaluation.completed` events and the retained passing candidates, and the
-development scorer runs statelessly on the problem network with no `usage`
-mount or event token. Evaluation calls have their own bounded queue and no
-longer share the gateway's model-request capacity. The bundled ECDSA evaluator
-declares `stateless-evaluator-v1`. Preparation refuses a runtime that does not
-declare `gateway-mediated-evaluator-v1`, so an older `--dungeness` checkout
-fails before the run rather than running without those controls. Dungeness, in
-turn, refuses older stateful evaluators. Event and retained-candidate formats
-are unchanged. The revision also keeps damaged run files from blocking recovery
-and finalization.
+It routes `evaluate` through the gateway (`/evaluator/status` and `/evaluator/score`)
+under `gateway-mediated-evaluator-v1`: the gateway owns the submission cap, dedicated
+evaluation queue (separate from model-request slots), ordered `evaluation.completed`
+events, and retained passing candidates, while `dev-scorer` runs statelessly on
+`problem_internal` (`stateless-evaluator-v1`, used by the bundled ECDSA evaluator) with
+no `usage/` mount or event token. Preparation rejects older `--dungeness` checkouts
+lacking `gateway-mediated-evaluator-v1`, Dungeness rejects older stateful evaluators,
+event/candidate schemas are unchanged, and damaged run files no longer block recovery or
+finalization.
 
-This revision keeps everything below from the previous pin
-(`3c8083b2419e5c718ef79617d6d8640cdc0c1f77`). It uses actual dollar spending and four simultaneous model requests
-by default, with a bounded wait queue. Explicit token caps retain their bounded-mode
-admission guard; no token cap means no token holds. In-flight dollar overshoot is
-accounted in full, as described in [funding and scoring](funding-and-scoring.md).
-Output limits remain opt-in, and disconnected queued requests are not dispatched.
+This pin retains all capabilities from `3c8083b2419e5c718ef79617d6d8640cdc0c1f77`:
 
-The hosted verifier must accept both the old `bounded-model-admission-v1` contract
-and the new `actual-spend-admission-v1` plus `bounded-token-admission-v1` contracts
-before its runtime pin changes. Existing clients and saved local evidence remain
-supported; updating this local pin does not upgrade the hosted service. There is
-no API or receipt-format change and no need to rerun completed local tests merely
-because the hosted runtime is updated.
-
-It also removes the HTTP client’s separate 600-second read timeout, so
-slow provider responses follow the gateway’s bounded absolute request deadline.
-The 30-second connection timeout and budget controls remain enforced.
-It also retains recovery from confirmed Claude provider rate-limit rejections without
-marking accounting incomplete. Evidence retains settled provider rejections, but
-still requires a complete successful exchange for every declared model. Unknown
-usage remains ineligible. The harness must honor retry guidance and backoff;
-the gateway does not retry model calls itself. It retains the GPT 5.6–6.2 catalog,
-Terra pricing, bounded provider request lifetimes and OpenRouter cache accounting. Local and hosted
-runtime promotion are qualified together; updating the client does not update
-the hosted evaluator.
+- **Actual-spend and bounded-token admission:** `actual-spend-admission-v1` and
+  `bounded-token-admission-v1` (4 simultaneous model requests by default, bounded FIFO
+  wait queue dropping disconnected waiters, opt-in output limits, token holds only under
+  explicit token caps, and full accounting of in-flight dollar overshoot per
+  [funding and scoring](funding-and-scoring.md)). The hosted verifier accepts both
+  legacy `bounded-model-admission-v1` and the new admission contracts during rollout, so
+  completed local tests and saved evidence remain valid without rerunning.
+- **Timeouts, rate-limit accounting, and model catalogs:** Removes the HTTP client's
+  separate 600-second read timeout in favor of the gateway's bounded monotonic request
+  deadline (keeping the 30-second connect timeout), settles confirmed Claude HTTP `429`
+  rate-limit rejections without marking accounting incomplete (settled rejections are
+  retained in evidence, while at least one complete successful exchange per declared
+  model is still required and unknown usage remains ineligible; wrappers must honor
+  backoff because the gateway never retries model calls), and retains the GPT 5.6–6.2
+  catalog, Terra pricing, and OpenRouter cache-duration accounting.
 
 ## Local runtime compatibility
 
-The CLI manages a tested Dungeness revision for all supported problems. The
-single authoritative pin is `REVISION` in
+The authoritative Dungeness pin for all supported problems is `REVISION` in
 [`managed_runtime.py`](../src/openrsi_space/integrations/dungeness/managed_runtime.py).
-`openrsi-space local run` downloads that exact revision on first use into
-`$XDG_CACHE_HOME/openrsi-space/runtimes/dungeness/COMMIT` (default:
-`~/.cache/openrsi-space/runtimes/dungeness/COMMIT`). Subsequent runs reuse it,
-including offline when the other required dependencies and images are available.
-Runtime download/preparation makes no model calls.
+On first use, `openrsi-space local run` atomically fetches and locks that exact commit
+under `$XDG_CACHE_HOME/openrsi-space/runtimes/dungeness/COMMIT` (default
+`~/.cache/openrsi-space/runtimes/dungeness/COMMIT`) without making model calls, reusing
+it offline thereafter when images and dependencies are present. Incomplete or modified
+caches fail closed with an actionable error instead of falling back to an older runtime,
+and each prepared run clones an independent detached copy (`dungeness_commit`) so cache
+cleanup never breaks retained runs.
 
-Updating the CLI may select a newer tested runtime. It does not modify a running
-or retained evaluation. Each new run records its exact runtime commit and keeps
-an independent copy, so removing a cached revision does not damage existing runs.
-Downloads are locked and installed atomically; failed downloads do not fall back
-to an older runtime. Modified or incomplete caches produce an actionable error.
-The existing runtime capability checks still apply.
+For runtime development, `--dungeness /absolute/path/to/checkout` overrides the managed
+pin with a clean local checkout (inspected via `dungeness capabilities` and
+`dungeness providers`, never auto-updated by the CLI; never edit `runtime-contract.json`
+to bypass capability checks). If the remote service reports a release mismatch, preserve
+your evidence and contact support before repeating paid work.
 
-For development, `--dungeness /absolute/path/to/checkout` explicitly overrides
-the managed pin. Keep that checkout clean; the CLI does not update it for you.
-Use `dungeness capabilities` and `dungeness providers` there to inspect support.
-Do not edit capability declarations to bypass a failed compatibility check.
-If the service reports a release mismatch, retain your evidence and contact
-support before repeating paid work. Local runtime selection does not change the
-runtime deployed on the hosted evaluator.
-
-Release maintainers: update the pin only after testing the new runtime against
-all supported problems and coordinating the hosted runtime release. CLI-only
-changes can keep the existing pin. Test first download, cache reuse, explicit
-overrides and preparation from the installed package before publishing a release.
-
-For a bug report, include `openrsi-space --version`, the Dungeness Git revision,
-and whether either checkout has local changes. For a source installation, also
-include the OpenRSI Git revision; a package version alone may not identify a
-particular development commit. See the [changelog](../CHANGELOG.md).
+- **Release maintainers:** Advance `REVISION` only after qualifying the runtime across
+  all supported problems, coordinating hosted verifier rollout, and testing first
+  download, cache reuse, `--dungeness` overrides, and installed-package preparation.
+  CLI-only releases may keep the current pin.
+- **Bug reports:** Include `openrsi-space --version`, the OpenRSI Git commit (for source
+  installs), the Dungeness Git commit, and whether either checkout has local changes.
+  See [`CHANGELOG.md`](../CHANGELOG.md).
 
 ## Conversation-history compatibility
 
-Dungeness revision `df708b29249da5e5c80e7dfb32178452d6cd59a6` adds support for
-OpenRouter reasoning format/signature metadata and safe continuation diagnostics.
-Use that revision or a newer compatible runtime for local runs that replay this
-history. The managed default follows the CLI pin. An explicitly supplied `--dungeness`
-checkout must still be updated separately.
+Managed pins include Dungeness `df708b29249da5e5c80e7dfb32178452d6cd59a6` (OpenRouter
+reasoning `format`/`signature` metadata and safe continuation diagnostics) and
+`dbe7ee52974d25ddb109b5759491086d22bcf8f9` (structural rejection `path` and fixed
+`validation_rule` fields in local and owner diagnostics, without changing accepted
+history or requiring UI updates); update any explicit `--dungeness` checkout to at least
+those commits when replaying signed reasoning history.
 
-Dungeness revision `dbe7ee52974d25ddb109b5759491086d22bcf8f9` adds safe structural
-paths and fixed rejection rules, without changing accepted history. The CLI
-preserves these fields in local and authenticated owner diagnostics. No UI
-update is needed.
-
-If diagnostics report `conversation_history_rejected`, retain the request ID,
-structural path and validation rule and contact support. Operators can collect
-related incidents and release compatibility fixes together. Do not strip reasoning, signatures or
-encrypted history. The rejection says whether the request reached the provider;
-earlier usage and candidate results remain recorded. A runtime update does not
-resume an already failed research process or automatically start paid work.
+If diagnostics report `conversation_history_rejected`, retain the run records,
+`request_id`, structural `path`, and `validation_rule` (which also records whether the
+request reached the provider while preserving earlier usage and candidate scores) and
+report them to support so operators can ship grouped compatibility fixes. Never strip
+reasoning, signatures, or encrypted history to bypass validation.

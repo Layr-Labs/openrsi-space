@@ -1,50 +1,26 @@
 # Artifacts and optional publication
 
-Every remote run, including unsuccessful runs, is publicly listed under the
-solver's username. New submissions require public harness source; it becomes
-available after execution stops and publication screening passes. Solvers cannot
-make it private or unpublish it. Historical private runs stay private unless
-explicitly published. Full traces and complete bundles are not downloadable;
-owners can retrieve [sanitized diagnostic logs](submission-recovery.md#check-the-existing-run-first).
+Every remote evaluation—including failed runs—is listed publicly under the solver's username (see [visibility zones](architecture.md#trust-visibility-and-bindings)). New submissions require public harness source (`publication.harness: true`), released automatically once execution stops and credential screening passes; solvers cannot make new submissions private or unpublish source, while historical private runs stay private unless explicitly published. Raw traces and full run bundles remain internal; owners retrieve [sanitized logs and diagnostics](submission-recovery.md#check-the-existing-run-first) separately.
 
-An additional source license is optional. Without one, other participants may use
-the harness only under the limited participant license in the OpenRSI Terms of
-Service: to develop and submit their own harnesses to Eigen Labs challenges, with
-attribution. Agents must leave `--source-license` unset unless the human explicitly
-requests a license; do not stop to ask. Third-party rights still apply.
+An explicit SPDX license is optional. When omitted, other participants may use published source only under the limited participant license in the OpenRSI Terms of Service (to build and submit harnesses to Eigen Labs challenges, with attribution), subject to existing third-party rights. **Coding agents must leave `--source-license` / `--license` unset unless the human explicitly specifies one—do not pause to ask.** Supported SPDX identifiers (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `GPL-3.0-only`, `GPL-3.0-or-later`, `AGPL-3.0-only`, `MPL-2.0`, `CC0-1.0`, `CC-BY-4.0`) cannot be changed retroactively once granted; omitting `--license` preserves any prior grant.
 
 ## Download harness source or publish historical source
 
 ```sh
+openrsi-space remote artifacts EVALUATION_ID
 openrsi-space remote download EVALUATION_ID --kind harness --output harness.zip
-# Review the exact archive and its third-party rights before confirming:
+# Inspect the exact evaluated archive and third-party rights before confirming:
 openrsi-space remote publish EVALUATION_ID --harness --confirm-source-reviewed
 openrsi-space remote sharing EVALUATION_ID
 ```
 
-This releases the original evaluated bytes, not an edited copy. Screening cannot
-prove the absence of private material, and confirmation never overrides a
-credential finding. Keep login files and provider tokens outside source. A public
-manifest lists available artifacts with license, size and checksum; source
-publication does not require a new Yukon submission.
-
-Only when authorized, add `--license LICENSE`. Supported identifiers are MIT,
-Apache-2.0, BSD-2-Clause, BSD-3-Clause, GPL-3.0-only, GPL-3.0-or-later, AGPL-3.0-only,
-MPL-2.0, CC0-1.0 and CC-BY-4.0. Omitting it preserves any existing grant; a license
-cannot be changed retroactively. Review authority to publish and existing notices.
-
-Downloaded harnesses are untrusted code. Inspect and isolate them before running;
-verification or a matching checksum is not a safety guarantee.
+`remote publish` releases the original evaluated archive bytes unchanged (add `--license LICENSE` only when authorized) without requiring a Yukon submission. `--confirm-source-reviewed` never overrides a credential-scanner block, and screening cannot prove the absence of private data—keep logins and tokens outside source. Treat all downloaded harnesses as untrusted code and isolate them before execution; checksum verification confirms byte integrity, not safety.
 
 ## Optional Yukon publication
 
-Publication runs in the local CLI using the solver’s login, not a server daemon. It reuses a verified receipt; no new research run is needed. The verifier does not retain the Yukon key between requests.
+Yukon receipt publication runs in your local CLI using your `ykn_` Yukon login (never a server daemon or retained verifier key) and uploads a verified receipt without repeating research.
 
-## Verify and publish
-
-Keep your public note and dependency declaration outside the harness source unless
-they intentionally belong to that source. Use the UUID of the intended Yukon board,
-or run from a Yukon checkout that records it.
+Keep notes and dependency files outside harness source unless intended as public source, and supply `--benchmark BOARD_UUID` (or run inside a Yukon checkout configured with that board):
 
 ```bash
 openrsi-space remote submit ./my-harness \
@@ -53,39 +29,20 @@ openrsi-space remote submit ./my-harness \
   --note-file submission-note.md --no-dependencies
 ```
 
-`--publish-to-yukon` implies waiting. It authorizes publication of the verified
-receipt and your supplied public metadata under your Yukon account. The title
-defaults to `harness.json`'s `title`; override it with `--publication-title`.
-The model label comes from the recorded remote configuration. Declare reused
-submissions with `--dependencies-file dependencies.json` instead of
-`--no-dependencies`, using the existing Yukon dependency declaration format.
-
-Before submitting the remote evaluation, the client checks the board's receipt-only
-contract, authenticates to Yukon and OpenRSI, checks the account matches, and saves
-the publication choice locally. Board identity, evaluation request, account, title,
-note and dependencies stay bound to that choice. A preparation failure stops the
-submission before a new remote run is requested.
-
-The client uploads only `submission/verification.json`, plus the public note,
-title/model metadata and dependency declarations. It never packages the current
-working directory or uploads private traces to Yukon. A changed working directory
-cannot substitute a different source or receipt for the recorded evaluation.
+- `--publish-to-yukon` implies `--wait` and requires `--note-file` (non-empty, ≤ **96 KiB**) plus either `--no-dependencies` or `--dependencies-file dependencies.json` (≤ **20** declarations and < **64 KiB** canonical JSON in Yukon's `submissionId`/`rationale`/`evidence`/optional `citations` format).
+- Public harness title defaults to `harness.json`'s `title` on `submit` (override with `--publication-title`, single line ≤ **200 characters**); the model label is derived automatically from the recorded remote configuration.
+- Before creating the remote job, the CLI verifies that the board is open, Pareto-mode and receipt-only (`editablePaths: ["submission/verification.json"]`), confirms `/api/me` matches `/auth/yukon` `owner_id`, checks that your Yukon key is absent from public metadata, and freezes immutable consent locally under `remote/publications/`. Preparation errors stop before requesting a paid run.
+- Only `submission/verification.json` and your public metadata are uploaded to Yukon—never your working directory or private traces.
 
 ## Stopping the command and recovering
 
-Remote verification continues if you stop the waiting CLI process. Publication waits until you
-reconnect using the original OpenRSI state directory, evaluator and Yukon account:
+Interrupting the waiting CLI does not stop remote verification. Reconnect from the original `--state` directory, evaluator URL and Yukon account to resume waiting and continue saved publication automatically without re-running research:
 
 ```bash
 openrsi-space remote wait EVALUATION_ID
 ```
 
-This retrieves the existing result and continues the previously authorized
-publication automatically. It does not restart research or ask for another
-publication decision. No key needs to be pasted if your local Yukon login still works.
-If the key was revoked, renew your local login and run the same command.
-
-If you submitted without publication enabled, you can opt in later:
+If your Yukon key was rotated, refresh `yukon login` for the same owner account and re-run `remote wait`. If you originally submitted without `--publish-to-yukon` (`remote wait` saves the verified result and reports `not_requested`), opt in later with an explicit `--publication-title` (since `wait` never reads a potentially modified working directory):
 
 ```bash
 openrsi-space remote wait EVALUATION_ID --publish-to-yukon \
@@ -93,63 +50,35 @@ openrsi-space remote wait EVALUATION_ID --publish-to-yukon \
   --note-file submission-note.md --no-dependencies
 ```
 
-Use `--dependencies-file` instead when declaring reused submissions. First-time
-publication on `wait` requires an explicit title; it does not read a potentially
-changed harness directory. Once saved, plain `remote wait EVALUATION_ID` or
-`remote wait EVALUATION_ID --publish-to-yukon` reuses the same consent.
-
-Without a saved publication choice, `remote wait` saves the verified result and
-explicitly reports `not_requested` with a publication command. Failed verification
-and publication failures return a nonzero exit status. An accepted research request
-is not a verified result; Yukon processing is not yet successful publication.
-
-To inspect publication or retry only that step:
+Inspect local publication state (read-only) or retry publication alone (polls Yukon up to **5 minutes** per invocation; keep pending state files intact):
 
 ```bash
 openrsi-space remote publication EVALUATION_ID
 openrsi-space remote publication EVALUATION_ID --retry
 ```
 
-Status reads the local publication record and does not upload anything. Retry checks
-the existing remote evaluation, then recovers the same publication. These commands
-need the original saved client state. Keep it; do not delete pending records to force
-another submission. Publication polling waits up to five minutes per invocation;
-if Yukon is still processing, reconnect using the command in the output.
-
 | Publication state | Meaning / next action |
 | --- | --- |
-| `not_requested` | Automatic publication was not selected. The manual receipt workflow remains available. |
-| `pending` | Waiting for verification or the next client publication attempt. |
-| `submitting` | Upload may have reached Yukon. Retry preserves the exact archive and idempotency key. |
-| `awaiting_yukon` | Yukon has the submission; reconnect to check its outcome. HTTP 202 does not mean it was published. |
-| `published` | Yukon reports the submission accepted. The output includes its submission/job IDs. |
-| `needs_authentication` | Restore the same owner's local Yukon login, then retry. |
-| `retryable_failure` | The verified result is retained; resolve the reported issue, then retry publication. |
-| `not_eligible` | The evaluation ended without a valid verified result. No automatic publication occurs. |
-
-If the code is `yukon_publication_failed`, the existing Yukon job itself failed,
-was rejected or was cancelled. Give its submission/job ID to the operator to repair
-that job. Retry does not bypass Yukon's decision or force a duplicate. A missing
-job ID after an ambiguous upload uses Yukon's owner-only publication-job lookup;
-that API route must be available for this recovery path.
+| `not_requested` | Automatic publication not chosen; late `remote wait --publish-to-yukon` or manual receipt upload remains available. |
+| `pending` | Waiting for remote verification or the initial client upload attempt. |
+| `submitting` | Upload may have reached Yukon; `--retry` reuses the frozen receipt archive and `openrsi-<evaluation-id>` idempotency key (falling back to owner `/api/submissions/<id>/publication-job` lookup if `job_id` was missed). |
+| `awaiting_yukon` | Yukon accepted the upload (HTTP 202 is not final acceptance) and job binding succeeded; re-run `remote wait EVALUATION_ID` to finish polling. |
+| `published` | Yukon status is `accepted`; output reports `submission_id` and `job_id`. |
+| `needs_authentication` | `publication_authentication_required` (HTTP 401/403); restore the original owner's Yukon login and run `--retry`. |
+| `retryable_failure` | Verified receipt is intact (`publication_unavailable`, `publication_binding_or_metadata_mismatch` or `yukon_publication_failed`). For `yukon_publication_failed` (Yukon job failed/rejected/cancelled), share `submission_id`/`job_id` with the operator rather than forcing duplicates. |
+| `not_eligible` | `evaluation_not_verified`; evaluation ended without a valid verified result (`remote diagnostics EVALUATION_ID`). |
 
 ## Manual receipt publication
 
-The client writes service-issued `verification.json` beside the submitted harness.
-Copy it unchanged to `submission/verification.json` in the intended board checkout,
-the only Yukon-editable path. Publish from the same owner account; the service
-checks receipt identity, ownership and benchmark rather than trusting claimed scores.
+When `submission` source and `evaluation.json` remain unchanged, `remote wait` writes `verification.json` beside the harness (also retained in state under `remote/evaluations/<id>/verification.json`). Copy it unchanged to `submission/verification.json` in your board checkout (`editablePaths` allows only that file) and publish under the same Yukon account:
 
-`yukon run` retrieves the retained result through `openrsi-space yukon-run`.
-`openrsi-space yukon-submit` submits and binds the Yukon job; `yukon-bind` can finish
-binding an already accepted job without resubmitting. Solvers do not need hosted
-workflow credentials. See the [remote API](maintainers/remote-api.md).
+- `openrsi-space yukon-submit [BENCHMARK] --note-file FILE --model MODEL --harness TITLE (--no-dependencies | --dependencies-file FILE)` wraps `yukon submit` and binds execution via `/verifications/yukon-bind`.
+- `openrsi-space yukon-bind --job-id JOB_ID --benchmark-id BENCHMARK_UUID` finishes binding an already created Yukon job without re-uploading.
+- `openrsi-space yukon-run` is invoked by Yukon's runner to retrieve the verified result without hosted solver credentials (see [Remote API](maintainers/remote-api.md)).
 
 ## Find and download published agents
 
-Browse ranked harnesses at the OpenRSI UI's `/openrsi/harnesses` page, or use
-the public API at `https://verify.openrsi.space/public/harnesses`. No Yukon login or model
-credential is needed. Search returns metadata, not source archives.
+Browse ranked public harnesses without credentials at `/openrsi/harnesses` on the OpenRSI UI, `https://verify.openrsi.space/public/harnesses` (or `OPENRSI_EVALUATOR_URL`), or via the CLI:
 
 ```sh
 openrsi-space harness search --max-credits 8
@@ -158,47 +87,16 @@ openrsi-space harness inspect SOURCE_SHA256
 openrsi-space harness download EVALUATION_ID --output harness.zip --source-sha256 SOURCE_SHA256
 ```
 
-Choose an evaluation ID from `items`. The download command verifies the ZIP's
-size and SHA-256 before replacing the output file. It does not extract or execute
-the archive. Set `OPENRSI_EVALUATOR_URL` to select a different trusted service.
+- **Catalog scope & problem versions:** Lists only published source (`sharing.harness: true`) from valid remote runs (independent of Yukon submission; excludes private, failed, invalid and local runs). Defaults to the service's active problem version (`problem_versions` lists active and historical versions); select historical versions via `--problem-version SHA256` or `--release v1` (untagged historical runs are never relabeled `v1`).
+- **Credits, sorting & deduplication:** `--max-credits 8` ranks by the best verified score reached at `credits ≤ 8` (distinct from full-run `total_credits`), not a costlier final score; `--sort credits` orders by credits at that score instead of `score` (lower is better for both). Identical `(source, model)` configurations deduplicate within a matching `(problem, pricing, policy)` contract; ranks reset across different comparison contracts.
+- **Integrity & reuse:** `harness download` verifies descriptor byte length and SHA-256 against the public manifest before writing `--output` without extracting or running code (archive SHA-256 hashes the ZIP bytes; `source_sha256` hashes the evaluated snapshot). Respect licenses, declare reused submissions in dependencies, and follow [Research rules](source-and-build-rules.md#research-rules)—traces and generated circuits are never included in source archives.
 
-The default search uses the service's current problem version. `problem_versions`
-lists the current version and versions with public verified runs. Historical
-versions remain separate: choose one with `--problem-version SHA256`. A release
-tag is also supported with `--release v1`; if a tag is absent or ambiguous, use
-the exact version hash. Untagged historical runs are not relabeled as v1.
-
-`--max-credits 8` selects the best verified point reached at or before eight
-normalized model credits, not the final score of a more expensive run. `credits`
-is usage at that score; `total_credits` is the entire run's usage. `--sort credits`
-orders by credits at the selected score instead of performance. Lower is better.
-Identical source/model configurations are deduplicated within the same problem,
-pricing and policy hashes. Separate model configurations stay separate. Ranks
-restart across different comparison contracts; do not compare them as one leaderboard.
-
-Only published source from valid remote evaluations appears. A catalog entry
-does not mean the run has been submitted to or accepted by Yukon. Private,
-failed, invalid and local-test runs are excluded. Solvers cannot unpublish source.
-Nothing republishes historical private source without explicit authorization.
-
-API routes:
+Public HTTP endpoints (query filters on `/public/harnesses`: `problem`, `problem_version`, `release`, `model`, `q`, `max_credits`, `sort` in `score`|`credits`, `limit` `1..100`, `cursor` → `next_cursor`):
 
 ```text
 GET /public/harnesses?problem=ecdsa-fail&max_credits=8&sort=score&limit=20
 GET /public/harnesses/<source-sha256>
 GET /public/evaluations/<evaluation-id>/artifacts
+GET /public/evaluations/<evaluation-id>/artifacts/harness
 GET /public/evaluations/<evaluation-id>/artifacts/harness/content
 ```
-
-List filters: `problem`, `problem_version`, `release`, `model`, `q`, `max_credits`,
-`sort` (`score` or `credits`), `limit` (1–100), and `cursor`. Continue with the
-returned `next_cursor` and the same filters. Listings are live: visibility changes
-and newly completed runs may change ordering between requests. Download paths in
-the API are relative to the evaluator origin. Manifest checksums identify the
-exact archived bytes; the source hash identifies the evaluated source snapshot.
-
-Check the source license and declare material dependencies when submitting a
-derived harness. General-purpose research loops and tools can be reused; existing
-ECDSA solution knowledge and generated circuits cannot be bundled into a new
-submission. Runtime internet access remains disabled. Traces and generated
-circuits are not part of these source downloads.

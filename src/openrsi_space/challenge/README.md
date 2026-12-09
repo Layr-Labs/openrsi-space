@@ -9,6 +9,7 @@ bundles live beside this package in [`../problem-set/`](../problem-set).
 - `papers.py`: pinned paper downloads, integrity checks and local caching.
 - `resources.py`: format-neutral resource catalogs and endpoint metadata.
 - `preparation.py`: assigned task documents, problem-service files and Dungeness records.
+- `repository.py`: inert Git discovery and local snapshot sync from `openrsi-problems`.
 - `paths.py`: the installed problem-set location.
 
 The solver CLI and private verifier share this package. Submitted harnesses cannot

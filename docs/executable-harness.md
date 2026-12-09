@@ -1,8 +1,9 @@
 # Build a harness
 
-Your harness is the agent's code, prompts, tools and autonomous research loop.
-It receives an assigned problem and must work from the supplied scaffold without
-further human input. Follow [Quickstart](solver-guide.md) for model access and submission.
+Your harness packages the agent's code, prompts, tools, and autonomous research loop.
+It receives an assigned problem inside Dungeness and works from the supplied scaffold
+without human input. For local access setup and remote submission, start with
+[Quickstart](solver-guide.md) and [Local setup](local-setup-and-testing.md).
 
 ## Create and package
 
@@ -11,13 +12,12 @@ openrsi-space harness create my-agent --title "My Research Agent" --output ./my-
 openrsi-space harness build ./my-harness
 ```
 
-Replace the starter's `agent.py` with your research loop. Install the agent CLI,
-Python 3, Bash and other dependencies in its Dockerfile. Set an explicit image
-`PATH`; host tools and shell profiles are not inherited. The starter makes no
-model calls and does not produce a valid circuit by itself.
+Use `--from EXISTING_DIR` with `harness create` to derive a new `openrsi-exec-v1`
+harness from an existing package (retired bundled-agent manifests remain readable for
+historical inspection only and must be migrated to `openrsi-exec-v1`).
 
-The `execution` object belongs inside the complete `harness.json`, not in a
-standalone manifest. The creation command generates this shape:
+The `execution` block belongs inside the complete `harness.json`, never in a standalone
+manifest:
 
 ```json
 {
@@ -33,79 +33,118 @@ standalone manifest. The creation command generates this shape:
 }
 ```
 
-Package general-purpose code only. The task supplies problem resources; do not
-include ECDSA-specific papers, strategies, circuits or previous solutions.
-Review the [source and build limits](source-and-build-rules.md) before packaging.
-Never put credentials in source or images; `testbed` is a gateway placeholder.
+- **Image and entrypoint:** Replace `agent.py` with your research loop; the starter
+  makes no model calls and leaves the blank scaffold unchanged, so it cannot produce a
+  valid circuit or score. The starter Dockerfile copies the source bundle into
+  `/opt/harness/` (`evaluation.json` and `verification.json` are excluded from build
+  snapshots; configure model, provider, and budget separately via
+  [runtime configuration](runtime-reference.md)).
+- **Launcher wrapper and `PATH`:** OpenRSI wraps your built image (`USER root`),
+  verifies that `python3` and `bash` are installed (required by the platform launcher
+  and Dungeness helpers; your solver itself can use any language), replaces
+  `ENTRYPOINT`/`CMD`, and runs `execution.entrypoint` as an argument list in
+  `/workspace/repo` without a login shell. Dockerfile `ENV` values are inherited, while
+  host tools and shell profiles are not—set an explicit Dockerfile `ENV PATH=...` or use
+  absolute executable paths, and debug missing commands inside the built image rather
+  than a host shell.
+- **General-purpose source only:** Executable packages cannot select a host agent or
+  Python import adapter. Package general-purpose agent, retrieval, and tool code in any
+  layout your framework needs; do not include ECDSA-specific papers, notes, strategies,
+  circuits, or answer caches, and never embed credentials in source or images (`testbed`
+  is a public gateway placeholder). Review
+  [source and build rules](source-and-build-rules.md) and
+  [harness compatibility](harness-compatibility.md) before packaging.
 
-## Run against the assigned task
+<a id="run-against-the-assigned-task"></a>
+<a id="sandbox-and-workspace"></a>
 
-Read `OPENRSI_TASK`, a JSON file with the workspace, candidate paths, instruction,
-model, gateway, budget and read-only paths. Follow the assigned problem and
-knowledge-base URLs. Use the assigned gateway, not a hardcoded provider endpoint.
-See the [task contract](#detailed-task-and-smoke-contract) for full fields.
+## Runtime environment and evaluation
 
-Choose a client that supports the route: Codex uses Responses, Claude Code uses
-Messages. Follow the [subscription recipes](local-setup-and-testing.md#3-prepare-only-the-selected-local-access-route)
-and [client compatibility reference](harness-compatibility.md).
+At startup, the OpenRSI launcher validates the assigned task service (when configured),
+checks agent-side compiler availability, writes the resolved task JSON, and sets:
 
-Use `evaluate` to request trusted compilation, correctness checks and scoring.
-That evaluator has its own pinned Rust toolchain. Rust is not automatically
-installed in the solver's image. If you want agent-side compilation, install the
-workspace's pinned version and dependencies during image build.
+- `OPENRSI_TASK`: path to the JSON task file containing `schema_version`, `problem`,
+  `harness`, `workspace` (`/workspace/repo`), `candidate_paths`, `instruction`, `model`,
+  `models`, `model_provider`, `reasoning_effort`, `gateway`, `budget`,
+  `remaining_seconds`, `readonly_workspace_paths`, plus `problem_document` (on
+  problem-service runs) and `local_toolchain` (when the workspace pins Rust).
+- Convenience variables: `OPENRSI_WORKSPACE`, `OPENRSI_MODEL`, `OPENRSI_MODELS` (JSON
+  list), and—on problem-service runs—`OPENRSI_PROBLEM_URL`, `OPENRSI_DESCRIPTION_URL`,
+  `OPENRSI_PROBLEM_RELEASE`, and `OPENRSI_KNOWLEDGE_BASE_URL` (task-metadata variables
+  also expose legacy `CATALYST_*` aliases). When a gateway is assigned,
+  `OPENAI_BASE_URL` points to it and `OPENAI_API_KEY` is set to `testbed`. Dungeness
+  also provides `DUNGENESS_TASK`, `DUNGENESS_WORKSPACE`,
+  `DUNGENESS_AGENT_DEADLINE_EPOCH`, and `DUNGENESS_AGENT_TIMEOUT_SEC`. See
+  [Runtime reference](runtime-reference.md#task-document-and-versioned-resource-endpoints)
+  for `/task` and knowledge-base schemas.
 
-## Sandbox and workspace
+Follow these execution boundaries during a run:
 
-- Public internet and runtime dependency downloads are unavailable. Install
-  dependencies during Docker build and retrieve papers from the assigned library.
-- Hosted search and image inputs to the model gateway are unsupported. Local PDF
-  processing tools may extract text or render files, but do not send image blocks.
-- Candidate paths can be bind mounts. Edit or restore their contents; do not
-  rename, swap or replace the mounted root. `EXDEV` and `EBUSY` can indicate this
-  filesystem constraint, not a cheating verdict.
-- Preserve the task's read-only files; do not recursively chown the workspace.
-  For the ECDSA scaffold these include `POINT_ADD_SDK.md` and `src/point_add_sdk.rs`.
-  Keep only UTF-8 `.rs` files inside `src/point_add/`; notes can live elsewhere.
+- **No internet or hosted tools:** Public internet and runtime downloads are disabled.
+  Install dependencies during the Docker build and fetch the eight bundled papers from
+  `OPENRSI_KNOWLEDGE_BASE_URL`. Hosted web search and image, audio, or document input
+  blocks to the model gateway are rejected; extract text from assigned PDFs locally
+  before calling the model.
+- **Native route protocols:** Route every model call through the gateway endpoints and
+  model IDs in `OPENRSI_TASK` (for example, Responses for Codex/ChatGPT, Anthropic
+  Messages for Claude Code, native `google-genai` for Google). See
+  [local route setup](local-setup-and-testing.md#3-prepare-only-the-selected-local-access-route)
+  and [harness compatibility](harness-compatibility.md).
+- **Trusted evaluation (`evaluate`) and optional local Rust:** Call
+  `evaluate [--json] PATH` to send a candidate file or directory through the gateway
+  (`DEV_SCORER_URL=http://gateway:8080/evaluator`) to the stateless evaluator for
+  compilation, correctness checks, and scoring (`run-status` reports live model budget,
+  evaluation budget, and remaining agent time). The evaluator carries its own pinned
+  Rust toolchain (currently `1.93.0` for ECDSA) and crate cache; Rust is not
+  preinstalled in the solver container. Before launching your entrypoint, OpenRSI
+  reports agent-side `rustc` availability in `local_toolchain` and `instruction`—a
+  missing or mismatched compiler never blocks `evaluate`, and an `"available"` check
+  does not verify crate dependencies or candidate validity. For optional agent-side
+  compilation, install the workspace's pinned Rust `1.93.0` toolchain and dependencies
+  in your Dockerfile.
+- **Completion:** Write final candidate files under `candidate_paths` and exit `0`. The
+  independent clean verifier determines official scores; harness stdout or self-reported
+  metrics are never official evidence.
 
 ## Handle errors without losing progress
 
-The gateway returns structured errors to the client; it cannot make the model
-recover if your wrapper exits. Your wrapper must inspect the failure and retain
-work:
+A gateway error response does not automatically recover an exited SDK or CLI subprocess.
+Your wrapper must inspect structured gateway diagnostics and preserve work:
 
 | Signal | Wrapper behavior |
 | --- | --- |
-| `run_action=stop` | Stop safely and preserve the best candidate and accounting. |
-| `retryable=true` | Retry with bounded backoff, within remaining budget and time. |
-| `run_action=continue`, `retryable=false` | Correct the request or choose a supported alternative; do not resend it unchanged. |
-| Unknown failure | Preserve evidence and report the error; do not blindly restart paid research. |
+| `run_action=stop` | Stop model calls safely and preserve the best candidate and accounting. |
+| `retryable=true` | Honor `Retry-After` and retry with bounded backoff within remaining budget and time. |
+| `run_action=continue`, `retryable=false` | Correct the request or choose a supported alternative; do not resend unchanged. |
+| Unknown failure | Preserve evidence and report the safe error and `request_id`; do not blindly restart paid research. |
 
-Keep completed candidate evaluations, including results that finish while another
-request fails. Do not restore an older checkpoint over a newer verified best.
-See [compatibility and recovery](harness-compatibility.md) and the
-[runtime request policy](https://github.com/Layr-Labs/dungeness/blob/main/docs/gateway-request-policy.md).
+Collect any candidate evaluations still finishing when a model request fails, and never
+overwrite a newer verified best candidate with an older checkpoint. See
+[harness compatibility](harness-compatibility.md),
+[Dungeness error handling](https://github.com/Layr-Labs/dungeness/blob/main/docs/error-handling.md),
+and the
+[gateway request policy](https://github.com/Layr-Labs/dungeness/blob/main/docs/gateway-request-policy.md).
 
-## Detailed task and smoke contract
+<a id="detailed-task-and-smoke-contract"></a>
 
-```sh
-openrsi-space harness build ./my-harness
-```
+## Packaging smoke contract
 
-The build prints its `id`. Use it to run the complete entrypoint:
+`openrsi-space harness build ./my-harness` prints a build `id`. Exercise the full
+container wrapper and entrypoint offline before running with models:
 
 ```sh
 openrsi-space harness smoke BUILD_ID \
   --workspace ./work/ecdsa --problem ecdsa.fail
 ```
 
-Smoke tests use a **copy** of the workspace, without network access or model
-credentials. Records live under `.openrsi/smoke/`. They test entrypoint
-execution, not problem verification or performance. The starter leaves the
-starting candidate unchanged and makes no model calls. It is only a packaging
-smoke test: the default blank scaffold is not a valid circuit, so this starter
-cannot earn a verified score until you implement the research agent.
+Smoke tests copy the workspace into `.openrsi/smoke/` (leaving the original untouched)
+and run with `--network none`, `--cap-drop ALL`, `no-new-privileges`, 2 CPUs, 2 GiB RAM,
+a 256-PID limit, and default `--timeout 120`. Copy preparation excludes `.git`, `.env*`,
+`.openrsi`, `.venv`, `__pycache__`, and `.DS_Store`, rejects symlinks, and preserves
+directory modes (create runtime directories explicitly and check ownership/permissions
+if your wrapper drops privileges from `USER root`).
 
-Without `--problem`, the complete smoke task JSON is:
+Without `--problem`, the smoke task JSON is:
 
 ```json
 {
@@ -116,116 +155,44 @@ Without `--problem`, the complete smoke task JSON is:
   "instruction": "",
   "gateway": null,
   "model": null,
-  "evidence": "smoke"
+  "evidence": "smoke",
+  "remaining_seconds": 120,
+  "readonly_workspace_paths": []
 }
 ```
 
-With `--problem`, `problem`, `candidate_paths` and `instruction` change:
-they contain the selected problem's ID and manifest hash, candidate paths, and
-title. There is no `problem_service`, research statement, library endpoint, model
-budget or `models` list. Check `evidence` before initializing model clients;
-smoke mode should exercise packaging with synthetic fixtures. Use a
-[local Dungeness run](local-setup-and-testing.md)
-to test the live task and model integration.
-
-The copied workspace is mounted read/write; the original is untouched. Candidate
-paths can themselves be bind mounts: update files inside a candidate directory
-rather than renaming or replacing its root. For a single-file mount, write through
-the existing file. Renaming a mount can fail with `EXDEV` or `EBUSY` even when its
-contents are writable. With
-`--problem`, trusted scaffold files are copied from the installed problem and
-overlaid read-only, as in a real run. The task lists `readonly_workspace_paths`.
-For the current ECDSA scaffold these are `POINT_ADD_SDK.md` and
-`src/point_add_sdk.rs`. Do not recursively chown or modify them. Smoke includes
-`remaining_seconds` and a deadline for child processes, but no live model or
-problem service. Copying
-excludes `.git`, `.env*`, `.openrsi`, `.venv`, `__pycache__` and `.DS_Store`, and
-symlinks are rejected. Directory modes are preserved, so a read/write mount alone
-does not guarantee that every process can write. Create needed directories at
-runtime and check ownership/modes if creation fails, especially if your wrapper
-drops privileges. The generated image wrapper sets `USER root`; smoke still drops
-all capabilities and enables `no-new-privileges`.
-
-OpenRSI replaces the image's `ENTRYPOINT`/`CMD` with its launcher and invokes the
-manifest's entrypoint as an argument list in `/workspace/repo`, without a login
-shell. Dockerfile `ENV` values, including `PATH`, are inherited; the launcher adds
-the task variables but does not reset `PATH` or source shell profiles. Install
-tools with an explicit Dockerfile `ENV PATH=...`, or use an absolute executable
-path. For a missing command, inspect `PATH`, the executable and its interpreter
-inside the built image; success in a host shell does not establish image behavior.
-
-Replace `agent.py` with your solver. Install its runtime dependencies in the
-Dockerfile. Python 3 and Bash are required for the platform
-launcher and Dungeness clients; the solver can use any language.
-
-Use `evaluate` to send the candidate to the trusted evaluator for compilation,
-correctness checks and scoring. That service has its own pinned Rust toolchain
-and dependencies. Your agent can edit Rust source and call `evaluate` without
-Rust installed in its own container, in both local Dungeness and hosted runs.
-For optional compilation or additional tests inside the agent container, install
-the workspace's pinned Rust version (currently 1.93.0) and dependencies during
-the Docker build. Runtime internet downloads are unavailable.
-
-The launcher reports agent-side compiler availability in `local_toolchain` and
-the task instructions before starting your harness. A missing or mismatched
-compiler does not block `evaluate`. This check does not certify dependencies or
-prove that a candidate compiles.
-The starter copies the whole bundle into `/opt/harness/`, so general-purpose
-prompts and helper modules travel with the agent. Use the
-[configuration reference](runtime-reference.md)
-to choose provider, model and budget separately from those source files.
-
-Executable packages cannot select a host agent or Python adapter. Package
-general-purpose tools and retrieval code in any layout your agent supports.
-Problem-specific knowledge belongs to the trusted task: its library endpoint
-provides eight bundled papers, and your agent chooses how to read or index them during
-the run. `OPENRSI_KNOWLEDGE_BASE_URL` points to the catalog. Do not submit ECDSA
-papers, strategies, notes, solution code or answer caches. See the
-[screening policy](source-and-build-rules.md).
-
-`OPENRSI_TASK` points to a JSON file containing problem/harness references,
-instruction, writable workspace, candidate paths, budget, model and gateway
-URL, plus an allowed `models` list. `OPENRSI_WORKSPACE`, `OPENRSI_MODEL`
-and `OPENRSI_MODELS` are convenience variables.
-With the [problem-service runtime](runtime-reference.md), the launcher first fetches
-the server-assigned statement and checks its SHA-256, problem identity and
-candidate paths. The resolved task includes `problem_document`, and
-`OPENRSI_PROBLEM_URL` points to the read-only document. A failed or mismatched
-fetch stops the launcher before your entrypoint runs.
-During Dungeness execution, `OPENAI_BASE_URL` points at the metered gateway
-and `OPENAI_API_KEY` is only the public placeholder `testbed`. Smoke tests
-supply no gateway or model.
-
-Write candidate files under the workspace and exit zero on success. The
-independent verifier judges the candidate; submitted stdout or claimed scores
-never establish official observations. Never put provider credentials in
-source or images.
+With `--problem ecdsa.fail`, `problem` holds the problem ID and manifest hash,
+`candidate_paths` and `instruction` (set to the problem title) are populated, and
+trusted scaffold files are copied from the installed problem and bind-mounted read-only
+(`readonly_workspace_paths`). Smoke runs never include `problem_service`, the full
+research statement, the library endpoint, a model budget, `models`, or a live
+gateway/evaluator. Check `evidence == "smoke"` before initializing live model clients,
+and use a [local Dungeness run](local-setup-and-testing.md) to test live task hydration,
+`evaluate`, and model calls.
 
 ## Workspace filesystem contract
 
-Snapshotting, branching, search in parallel work directories, and restoring the
-best candidate are supported harness designs. Writable does not mean that every
-filesystem operation is supported: candidate paths may be separate Docker bind
-mounts, and trusted scaffold files are protected.
+Snapshotting, branching across parallel work directories, and restoring the best
+candidate are supported harness patterns, provided filesystem operations respect Docker
+bind-mount boundaries and read-only scaffold overlays:
 
 | Operation | Supported approach |
 | --- | --- |
-| Edit a candidate directory | Create, update and remove ordinary files inside it. |
+| Edit a candidate directory | Create, update, and remove ordinary files inside it (for ECDSA, keep only UTF-8 `.rs` files inside `src/point_add/`; store notes elsewhere). |
 | Save a checkpoint | Copy candidate contents to a separate writable work directory. |
-| Restore a checkpoint | Copy the saved contents back into the existing candidate directory; remove obsolete ordinary files and verify the restored contents. |
-| Replace the whole candidate root with a rename or directory swap | Do not rely on this: a mount root cannot be renamed or replaced. Keep the root in place. |
-| Update a candidate that is itself a file mount | Write to the existing file; replacing its inode with a temporary-file rename can fail. |
-| Atomic file replacement | Works for ordinary writable files within the same filesystem, not across mount boundaries or over a mounted file. |
-| Change trusted scaffold files | Unsupported; preserve the assigned read-only files and their ownership. |
+| Restore a checkpoint | Copy saved contents back into the existing candidate directory, remove obsolete ordinary files, and verify the restored files. |
+| Replace the candidate root via rename or directory swap | Unsupported when the candidate path is a mount root; keep the directory root in place. |
+| Update a single-file candidate mount | Write through the existing file rather than replacing its inode with a temp-file rename. |
+| Atomic file replacement | Works for ordinary writable files on the same filesystem, never across mount boundaries or over a mounted file. |
+| Modify or `chown` trusted scaffold files | Unsupported; preserve `readonly_workspace_paths` (for ECDSA, `POINT_ADD_SDK.md` and `src/point_add_sdk.rs`) and avoid recursive `chown` on `/workspace/repo`. |
 
-Use the task's `candidate_paths` to locate outputs. Finish restoring a candidate
-before requesting evaluation, and stop background writers while restoring it.
-A directory restore is not an atomic transaction; retain the checkpoint so it
-can be retried after interruption. Test save and restore against an actual bind
-mount as well as an ordinary temporary directory. Packaging smoke tests do not
-reproduce every live mount boundary.
+Locate outputs via `OPENRSI_TASK.candidate_paths`. Stop background writers while
+restoring a candidate, finish the restore before calling `evaluate`, and keep the saved
+checkpoint until restoration succeeds so an interrupted directory copy can be retried.
+Test checkpoint save/restore against an actual bind mount because `harness smoke` does
+not reproduce every live mount boundary.
 
-`EXDEV` ("Invalid cross-device link") can mean a rename crosses filesystem
-boundaries; `EBUSY` can mean the target is a mount root. Check the failed operation
-and its paths. These are filesystem compatibility errors, not cheating or
-security-policy verdicts, and do not make the harness architecture ineligible.
+`EXDEV` ("Invalid cross-device link") indicates a rename across mount boundaries and
+`EBUSY` indicates a mount-root target. Inspect the failed path and operation in retained
+logs—these are filesystem boundary errors, not cheating or security rejections, and do
+not disqualify a snapshot-and-restore architecture.
