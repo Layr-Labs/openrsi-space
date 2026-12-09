@@ -1,121 +1,46 @@
 # Funding, evidence and scoring
 
+For system topology and visibility zones, see [OpenRSI architecture](architecture.md). For local provider setup, see [Model access](model-access.md).
+
 ## Local access and remote eligibility
 
 | Stage | Model access | Who pays / authenticates |
 | --- | --- | --- |
-| Local test | Existing subscription or supported API | Solver's authorized login/key and allowance |
-| Remote verification | Platform OpenRouter account | Eigen Labs pays; Yukon identifies the solver |
-| Dashboard / optional receipt publication | No inference | Results appear automatically; optional Yukon publication uses the solver's login |
+| Local test | Solver's subscription, cloud token or API key | Solver's authorized login/key and allowance |
+| Remote verification | Platform `openrouter` account (`--platform-funded`) | Eigen Labs pays; Yukon authenticates solver identity |
+| Dashboard & optional Yukon receipt | No inference | Accepted results list automatically; optional Yukon receipt upload uses solver's local login |
 
-Subscription evidence qualifies for supported model equivalents. For example,
-`openai-chatgpt/gpt-6-astra` can match `openrouter/openai/gpt-6-astra`, and
-`claude-subscription/claude-opus-5-5` can match `openrouter/anthropic/claude-opus-5.5`.
-The live `local_evidence_models` mapping in `remote funding-policy` is authoritative;
-unlisted pairs require an exact provider/model match. Its top-level `providers`
-list restricts remote funding, not local access. The unchanged harness must
-support both routes; model equivalence does not translate API requests.
+`openrsi-space remote funding-policy` is public and authoritative: its `local_evidence_models` map defines which local `(provider, model)` pairs qualify for funded `openrouter` equivalents (for example, `openai-chatgpt/gpt-6-astra` → `openrouter/openai/gpt-6-astra` and `claude-subscription/claude-opus-5-5` → `openrouter/anthropic/claude-opus-5.5`), while its top-level `providers` (and any deployment `models` list) restrict remote funding rather than local testing. Unlisted pairs require an exact `provider`/`model` match, and the unchanged harness must speak both routes' protocols.
 
-Every new submission requires ended local evidence with:
+Every new funded submission requires ended local Dungeness evidence (`--local-run PATH` or auto-discovered in client state) with **no skip flag or exemption**:
 
-- Matching source, problem, model/equivalence and reasoning settings.
-- A recorded local budget cap at least equal to the remote cap. **Local cap $2,
-  actual spend $1.73 → remote $2 is eligible.** There is no minimum-spend percentage.
-- At least one model exchange and complete responses and settled accounting for
-  every recorded request. Failed/cancelled runs can qualify; prepared, running,
-  zero-call or incomplete runs cannot. A valid local circuit is not required.
-- At most 1,000 model calls and 192 MiB in the private exported bundle.
+- **Exact bindings:** Matching harness source digest, problem digest, model (or advertised equivalence) and `reasoning_effort`. Editing source requires new matching evidence.
+- **Sufficient budget cap:** Recorded `local_budget_cap_usd` (`resolved.limits.max_usd` in the original Dungeness record) ≥ requested remote `--budget`. **Local cap $2, actual spend $1.73 → remote $2 is eligible** (no minimum-spend percentage). Older exports missing the cap can be re-exported from an unchanged original record; never edit or fabricate records.
+- **Ended, settled exchanges:** Terminal local status (`completed`, `failed` or `cancelled`; no valid local circuit required), **1–1,000 model calls** (≤ 6,000 retained events and ≤ **192 MiB** canonical JSON), non-empty `model.request` and `model.response` payloads plus settled `gateway` `model.accounting` for every call, at least one `status: "success"` call per declared model, and provider-reported `billed_usd` on local `openrouter` calls. Prepared, running, zero-call or unsettled runs are rejected.
 
-Use `--local-run PATH` or matching records discovered in client state. A changed
-harness needs matching new evidence. Older exports missing the cap can be
-re-exported from an unchanged original record that contains it; never invent a
-cap or modify evidence. These checks establish consistency, not cryptographic
-proof of historical execution. There is no skip flag or evidence exemption.
-
-Evidence includes model exchanges, accounting and evaluation events, separately
-from public source. It excludes login files and arbitrary filesystem archives,
-is scanned for credentials, and is reviewed privately by a third-party LLM.
-Review it for personal information before authorizing upload.
+Local evidence establishes configuration and mechanics consistency, not cryptographic execution attestation. The exported bundle projects model exchanges, accounting and `evaluation.completed` events separately from the public source ZIP (excluding login files and arbitrary filesystem archives), is scanned for secrets and reviewed privately by a third-party LLM; check for personal information before uploading.
 
 ## Allowance and reservations
 
-`remote funding-policy` is public. Authenticated `remote funding` reports your
-rolling 24-hour allowance, reservations, settled usage, remaining amount and next
-settled-charge expiry, including account overrides. Neither starts inference.
+`remote funding-policy` requires no login; authenticated `openrsi-space remote funding` reports your rolling 24-hour allowance (`usd_equivalent`, 1,000,000 microcredits per USD), active holds, settled spend, remaining balance and next charge expiry (including account overrides) without starting inference.
 
-The default is **$20 per account per rolling 24 hours**, with a **$1 minimum run
-cap** (`funding_budget_too_low` below that). Unused allowance does not accumulate.
-Multiple sequential runs are allowed; only one funded evaluation can run per
-account at once. Changing keys does not reset the allowance. Live policy,
-enrollment, global capacity and upload/screening limits also apply.
-
-New submissions check allowance before preparing/uploading evidence; admission
-makes the final atomic reservation. The requested cap is reserved against your
-account, without adding the platform's internal buffer. Screening/build failures
-before inference release it. Known charges settle and unused funds return;
-uncertain usage retains its hold and does not automatically expire. Microcredits
-use 1,000,000 per USD equivalent.
-
-An unchanged saved request bypasses the early balance check because it may already
-hold funds. Retrying preserves request identity and reuses retained evidence,
-even with `--local-run` supplied again. Missing/expired evidence can be exported
-again from retained records without fresh inference. Observe `retry_after_seconds`;
-the client does not automatically start a new paid attempt.
+- **Default limits:** **$20 per account per rolling 24 hours** (unused allowance does not accumulate; rotating keys does not reset it), **$1 minimum `--budget`** (`funding_budget_too_low` below $1), sequential runs permitted, **at most one active funded run per account**, subject to enrollment, global capacity and screening limits.
+- **Reservation lifecycle:** New submissions preflight `/funding?budget=...` before uploading evidence, then reserve the exact requested cap atomically at `/evaluations` admission (without charging the platform's internal buffer to your allowance). Pre-inference screening or build failures release the reservation; settled runs return unused credit, while unknown/unresolved usage keeps its hold indefinitely.
+- **Idempotent retries:** Resuming an unchanged saved request skips the client's early balance check (its prior attempt may already hold the reservation) and reuses uploaded evidence even if `--local-run` is passed again; missing/expired uploads re-export from retained local records without new inference. Honor `retry_after_seconds`; the client never auto-starts a new paid run. See [Troubleshooting](submission-recovery.md) for admission recovery.
 
 ## Models and accounting
 
-Choose an exact funded model advertised by policy. The service validates and pins
-pricing; unknown models, automatic routing and unsupported charges are rejected.
-Respect any deployment-specific `models` restriction. Use `--platform-funded`
-without personal credential flags, and assigned gateway routes inside the harness.
+Select an exact funded model advertised by policy using `--platform-funded` without personal credential flags. Unknown models, auto-routing, unpriced nonzero token buckets and unsupported provider tool/modality charges fail closed; see [reference pricing and `/pricing/quote`](runtime-reference.md#reference-prices-for-declared-models).
 
-OpenRouter settlement uses reported request charges (`billed_usd`). Reference-price
-`normalized_usd` is retained separately for comparison and as an additional
-conservative ceiling. Other local providers use their supported normalized
-accounting. Subscription credits are not a cash charge or remaining plan allowance.
+OpenRouter remote settlement uses provider-reported `billed_usd`, while pinned-schedule `normalized_usd` is recorded for cross-route score comparison and enforced as an additional ceiling. Local non-OpenRouter routes use normalized reference credits (never a claim about cash invoices or remaining subscription quota).
 
-Before forwarding each request the gateway reserves for input/output. Long history
-or a large output limit can cause a rejection while funds remain. A rejected
-reservation is not a provider charge: inspect diagnostics and reduce the request,
-rather than repeatedly sending it unchanged. Already admitted calls can exceed a
-reservation/cap; unresolved charges retain their hold. See
-[parallel accounting](runtime-reference.md#parallel-accounting-and-evaluation).
-
-For admission errors and safe retries, use [Troubleshooting](submission-recovery.md).
-A scanner correction or upload failure alone does not require a new local run.
+Inside a run, all workers and models share one ledger and concurrency envelope (`actual-spend-admission-v1`): new calls stop once settled spend reaches the cap, while already-admitted in-flight calls finish and can overshoot. Runs with an explicit token ceiling also hold conservative in-flight token bounds (`model_token_reservation_rejected`), and older `bounded-model-admission-v1` gateways hold conservative input/output credit bounds (`model_reservation_exceeds_remaining_budget`); pre-dispatch rejections incur no provider charge and require shrinking context/output or waiting for active slots rather than resending unchanged. Under validity policy `ecdsa-trusted-checkpoints-v3`, overshoot is valid only when canonical `admitted_after` bindings prove every charged request started before settled spend reached `max_model_credits` (older v2 receipts retain strict non-overshoot validation, and costs are never clipped to fit a view).
 
 ## Scoring and budget views
 
-ECDSA minimizes **average executed Toffoli gates × peak qubits**. Only independently
-verified candidates receive official scores. Compare identical problem versions,
-pricing and scoring policies; harness stdout and local claims are not official results.
+ECDSA minimizes **`avg_toffoli × peak_qubits`**, using only candidates independently verified by the clean verifier across identical problem versions, pricing digests and scoring policies (`ecdsa-best-and-checkpoints-v2`). Harness stdout and local runs never establish official scores.
 
-Each chart line shows one run's best verified score so far against cumulative
-model credits. Select a run to see individual candidate evaluations as dots,
-including ties and worse scores. For comparison budget B, choose the lowest verified
-score at credits ≤ B; ties prefer fewer credits, then earlier observation order.
-Best overall uses the full history. Missing points mean no verified result within
-that budget, not zero score. A cheaper run may qualify for a larger view without
-inventing additional observations. Changing a view never starts inference.
+- **Cost/performance curve:** Records every verified candidate in sequence order (including ties and regressions) against cumulative settled `normalized_model_usd` at capture, including retries, failed experiments and calls after the best result (excluding container builds and verifier infrastructure). Input, output/reasoning, cache read/write (including 5m/1h durations) and whole-request long-context tiers follow the run's pinned schedule without double counting. Pending model calls settle before a point finalizes; terminal verification checks the final workspace at full run cost without treating a repeated score as a fresh improvement, so an earlier candidate can remain best.
+- **Budget views (`$10`, `$20`, `$50`, `$100`, and `Best` overall):** For budget *B*, selects the verified point with `normalized_model_usd ≤ B` minimizing `(performance, normalized_model_usd, captured_sequence)`. No result within *B* yields `no_verified_candidate` (missing point, never zero), while a cheaper run qualifies automatically for higher views without extra points or inference. Credits at best (`modelCreditsAtBest`) and total run spend are distinct.
 
-The result contract records $10/$20/$50/$100 views and best overall; the UI may
-show a subset. Credits at the best result and total run spending are distinct.
-All models/workers share the cap. Accounting includes consumed retries, failed
-experiments and calls after the best candidate. Input, output/reasoning, caches
-and supported long-context rates use the retained schedule without double counting.
-Builds and verification infrastructure are separate from model credits.
-
-History includes ties and regressions. Pending model usage settles before a point
-is finalized, potentially raising its cumulative cost. Final verification checks
-the saved terminal candidate at full run cost; a repeated score is not a fresh
-improvement. An earlier verified candidate can remain best.
-
-Overshoot is accepted only under the recorded admission policy: charged calls
-must have started before settled spending exhausted the cap. Older results retain
-their original policy. Never reduce costs to fit a budget view. Missing usage or
-unsupported pricing cannot establish a verified score. See [reference pricing](runtime-reference.md#reference-prices-for-declared-models).
-
-Yukon receives best verified performance and credits at that result; full history,
-models, cap and total usage remain separate. No observations at every budget are
-required. Receipt publication preserves original identities and starts no research;
-see [artifacts and publication](artifact-sharing.md).
+Yukon receipts record `ecdsaPerformance` and `modelCreditsAtBest` while full curve history, models, cap and total spend stay bound in the evaluation result; see [Artifacts and optional publication](artifact-sharing.md).
