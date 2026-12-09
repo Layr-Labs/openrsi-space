@@ -8,7 +8,7 @@ from unittest.mock import patch
 from openrsi_space.common import OpenRSIError
 from openrsi_space.challenge.assets import asset_path, install_assets, registered_assets
 from openrsi_space.challenge.catalog import get_problem
-from openrsi_space.challenge.preparation import validate_execution, yaml_file
+from openrsi_space.challenge.preparation import stateless_sidecar, validate_execution, yaml_file
 
 
 class ProblemAssetsTests(unittest.TestCase):
@@ -63,6 +63,38 @@ class ProblemAssetsTests(unittest.TestCase):
             with self.assertRaisesRegex(OpenRSIError, 'declarative-scaffolds-v2'):
                 validate_execution(runtime, runtime, {'execution': get_problem('ecdsa.fail')['dungeness']})
             self.assertFalse((runtime / 'scaffolds').exists())
+
+    def test_stateless_sidecar_requires_gateway_mediated_runtime(self):
+        # An older runtime would run the stateless sidecar without submission
+        # limits, evaluation events or retained passing candidates.
+        execution = get_problem('ecdsa.fail')['dungeness']
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = Path(temp)
+
+            def declare(*capabilities):
+                (runtime / 'runtime-contract.json').write_text(json.dumps({
+                    'schema_version': 1, 'runtime': 'dungeness', 'capabilities': list(capabilities),
+                }))
+            declare('declarative-scaffolds-v2')
+            with self.assertRaisesRegex(OpenRSIError, 'gateway-mediated-evaluator-v1'):
+                validate_execution(runtime, runtime, {'execution': execution})
+            declare('declarative-scaffolds-v2', 'gateway-mediated-evaluator-v1')
+            self.assertEqual(validate_execution(runtime, runtime, {'execution': execution}), execution)
+
+    def test_sidecar_contract_is_parsed_not_guessed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'serve.py'
+            for source, expected in (
+                    ('SIDECAR_CONTRACT = "stateless-evaluator-v1"\n', True),
+                    ('SIDECAR_CONTRACT: str = "stateless-evaluator-v1"\n', True),
+                    ('# SIDECAR_CONTRACT = "stateless-evaluator-v1"\nMAX_SUBMISSIONS = 200\n', False),
+                    ('SIDECAR_CONTRACT = "stateful-v0"\n', False),
+                    ('def serve():\n    SIDECAR_CONTRACT = "stateless-evaluator-v1"\n', False)):
+                path.write_text(source)
+                self.assertIs(stateless_sidecar(path), expected, source)
+            path.write_text('def broken(:\n')
+            with self.assertRaisesRegex(OpenRSIError, 'serve.py'):
+                stateless_sidecar(path)
 
     def test_unrelated_problem_does_not_install_challenge_assets(self):
         with tempfile.TemporaryDirectory() as temp:

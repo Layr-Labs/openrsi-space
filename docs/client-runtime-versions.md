@@ -46,8 +46,22 @@ tested Dungeness pin, not Dungeness main independently. Never replace the client
 or runtime during an active run. Preserve saved evidence, requests and receipts.
 An update does not authorize a paid retry or resume an ended research process.
 
-The current default is `3c8083b2419e5c718ef79617d6d8640cdc0c1f77`.
-This revision uses actual dollar spending and four simultaneous model requests
+The current default is `b578c04e9a32cbd717815730fa8eafb2a1f51e5f`.
+It routes `evaluate` through the gateway (`/evaluator/status` and
+`/evaluator/score`). The gateway now owns the submission limit, the ordered
+`evaluation.completed` events and the retained passing candidates, and the
+development scorer runs statelessly on the problem network with no `usage`
+mount or event token. Evaluation calls have their own bounded queue and no
+longer share the gateway's model-request capacity. The bundled ECDSA evaluator
+declares `stateless-evaluator-v1`. Preparation refuses a runtime that does not
+declare `gateway-mediated-evaluator-v1`, so an older `--dungeness` checkout
+fails before the run rather than running without those controls. Dungeness, in
+turn, refuses older stateful evaluators. Event and retained-candidate formats
+are unchanged. The revision also keeps damaged run files from blocking recovery
+and finalization.
+
+This revision keeps everything below from the previous pin
+(`3c8083b2419e5c718ef79617d6d8640cdc0c1f77`). It uses actual dollar spending and four simultaneous model requests
 by default, with a bounded wait queue. Explicit token caps retain their bounded-mode
 admission guard; no token cap means no token holds. In-flight dollar overshoot is
 accounted in full, as described in [funding and scoring](funding-and-scoring.md).

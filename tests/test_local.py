@@ -46,7 +46,7 @@ class LocalRunTests(unittest.TestCase):
             'runtime-contract.json': json.dumps({
                 'schema_version': 1, 'runtime': 'dungeness',
                 'capabilities': ['assigned-problem-service-v1', 'optional-model-token-limit-v1',
-                                 'declarative-scaffolds-v2'],
+                                 'declarative-scaffolds-v2', 'gateway-mediated-evaluator-v1'],
             }),
         }.items():
             path = self.source / name

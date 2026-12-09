@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Pin Dungeness `b578c04` (gateway-mediated evaluation) and openrsi-problems
+  `90599d5` (stateless ECDSA `benchmark-sh` evaluator). The ECDSA `v1` release
+  contract and problem-set digest are unchanged; the statement gains an
+  execution-resources section, so regenerated problem packages have new content
+  hashes. Preparation requires `gateway-mediated-evaluator-v1` for a stateless
+  evaluator. The hosted verifier must release the matching runtime and
+  execution image together (see client runtime versions).
+
 - Funded remote caps must now be covered in full by settled matching local usage.
   Spending 10 credits locally qualifies for at most a 10-credit remote cap.
 

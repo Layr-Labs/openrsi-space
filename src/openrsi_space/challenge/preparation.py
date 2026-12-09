@@ -132,7 +132,31 @@ def validate_execution(source, problem_path, document):
     for name in required:
         if not (folder / name).is_file():
             raise OpenRSIError(f'Missing trusted verifier/{name}.')
+    if execution.get('evaluation') and stateless_sidecar(folder / 'serve.py'):
+        # An older runtime would run this sidecar without submission limits,
+        # evaluation events or retained passing candidates.
+        require_capabilities(source, 'gateway-mediated-evaluator-v1')
     return execution
+
+
+def stateless_sidecar(path):
+    """True when a trusted sidecar declares the gateway-mediated contract (parsed, never run)."""
+    import ast
+    try:
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+    except (OSError, SyntaxError, UnicodeDecodeError) as error:
+        raise OpenRSIError(f'Cannot read trusted verifier/{path.name}.') from error
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets, value = [t.id for t in node.targets if isinstance(t, ast.Name)], node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            targets, value = [node.target.id], node.value
+        else:
+            continue
+        if ('SIDECAR_CONTRACT' in targets and isinstance(value, ast.Constant)
+                and value.value == 'stateless-evaluator-v1'):
+            return True
+    return False
 
 
 def install_task(runtime, problem_path, problem, strategy, run_id):
