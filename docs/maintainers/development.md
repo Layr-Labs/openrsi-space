@@ -1,85 +1,81 @@
 # Development
 
-Use Python 3.11+ and uv. From the repository root:
+Use Python 3.11+ and `uv`. From the repository root:
 
 ```sh
-uv sync --locked
+uv sync --locked --group test
 make check
 ```
 
-`make check` runs the public unittest suite, builds a wheel from fresh staging
-files, installs it with locked runtime dependencies in a temporary environment,
-and exercises the installed CLI, release catalogs, assets, starter and compatibility
-imports. It does not use a model account, launch Docker or submit an evaluation.
-Package installation may download build tools and locked dependencies.
-The pull-request/push workflow runs the same check on Python 3.11 and 3.12.
+`make check` (`script/check.py`) materializes pinned problem content, runs `unittest` in
+parallel (`OPENRSI_CHECK_JOBS` / `--jobs`), stages tracked `pyproject.toml` and `src/`
+without generated problem directories, builds and installs a wheel with locked runtime
+dependencies in a fresh virtual environment, and runs `script/check_installed.py` across
+the CLI, release catalogs, bundled offline paper PDFs, assets, starter generation, and
+legacy module forwarding. It never calls a model, launches Docker, or contacts the hosted
+verifier (package installation may fetch build tools and locked dependencies).
+`.github/workflows/check.yml` runs `make check` on Python 3.11 and 3.12; `make verify-doctor`
+and `make verify` (`PROVE=1` for fault seeding) drive the installed wheel against a
+loopback evaluator and record evidence in `.verify/`.
 
-For a focused test:
+Focused test run:
 
 ```sh
-uv run python -m unittest discover -s tests -p test_module_boundaries.py -v
+uv run --locked --group test python -m unittest discover -s tests -p test_module_boundaries.py -v
 ```
 
 ## Ownership
 
 | Directory | Owns |
 | --- | --- |
-| `src/openrsi_space/contracts/` | Harness/evaluation schemas, accounting and result bindings |
-| `src/openrsi_space/client/` | HTTP, login sessions, submission state and catalog downloads |
-| `src/openrsi_space/cli/` | Arguments and command dispatch |
-| `src/openrsi_space/harnesses/` | Starter generation, Docker build and smoke checks |
-| `src/openrsi_space/challenge/` | Release loading, asset preparation and task assembly |
-| `src/openrsi_space/problem-set/` | Generated content from `openrsi-problems`, pinned by `src/openrsi_space/problem-sources.json` |
-| `src/openrsi_space/integrations/` | Dungeness local execution and Yukon receipt submission |
-| `src/openrsi_space/runtime/` | Container entrypoints copied into prepared runs |
-| `tests/` | Public contracts, synthetic fixtures and regression tests |
-| `script/` | Repository check and installed-package smoke test |
+| `src/openrsi_space/contracts/` | Pure leaf schemas, model registry/equivalences, accounting, source safety, and result bindings |
+| `src/openrsi_space/client/` | HTTPS transport, Yukon session exchange, resumable submission state, and catalog downloads |
+| `src/openrsi_space/cli/` | Argument parsing and command dispatch |
+| `src/openrsi_space/harnesses/` | Starter generation, Docker build, and offline smoke checks |
+| `src/openrsi_space/challenge/` | Release loading, asset/paper preparation, and task assembly |
+| `src/openrsi_space/problem-set/` | Build-generated content from `Layr-Labs/openrsi-problems`, pinned by `src/openrsi_space/problem-sources.json` |
+| `src/openrsi_space/integrations/` | Managed local Dungeness execution/diagnostics and Yukon auth/receipt submission |
+| `src/openrsi_space/runtime/` | Container launch and problem-server entrypoints copied into prepared runs |
+| `src/openrsi_space/pricing/` | Pinned reference model pricing schedule (`pricing.json`) |
+| `tests/` | Public contract, Hypothesis regression, and synthetic fixture suites |
+| `script/` | Parallel check runner, installed-wheel check, and loopback end-to-end verifier |
 
-Small shared primitives and model-access helpers remain at package root. Old
-module names such as `remote`, `tiers`, `problems`, `local` and `receipts` forward
-to their owners for existing verifier releases. New implementation code imports
-the owning package. Keep compatibility forwarding free of business logic.
+Shared primitives, wire-compatibility constants (`compatibility.py`), credential encoders
+(`credentials.py`), and read-only progress/journey formatters stay at package root. See
+[package ownership and dependency direction](../architecture.md#package-ownership-and-dependency-direction)
+for layer import rules (`tests/test_module_boundaries.py`) and legacy root forwarding
+facades: new code must import the owning package and keep compatibility modules free of
+business logic.
 
-Contracts must not import the HTTP client, CLI, execution machinery or integrations.
-The CLI coordinates those layers; integrations may use client and contracts.
-Challenge preparation may use Dungeness capability checks while challenge content
-remains at stable package paths. See [architecture](../architecture.md).
-
-Problem statements, resources, scaffolds and evaluators are maintained in
-`Layr-Labs/openrsi-problems`. Package builds verify and include the revision in
-`src/openrsi_space/problem-sources.json`; the generated directory is not tracked here. A fresh
-source build needs Git and repository access. Installed wheels and complete
-source distributions need no problem download. To update a pin, preserve any
-local edits, remove its generated directory, update the commit and checksum,
-then run `make check`. Changing the statement or execution contract can change
-submission identity and requires matching verifier support.
-
-The build backend and source pin live under `src/` so the production runtime
-packager's existing `src/` plus `pyproject.toml` export contains everything
-required for installation. Keep that source-bundle installation path covered.
+`src/openrsi_space/build_backend.py` fetches and checksum-verifies the commit in
+`src/openrsi_space/problem-sources.json` into `src/openrsi_space/problem-set/` (untracked
+in Git). Fresh source builds need Git and access to `Layr-Labs/openrsi-problems`; built
+wheels and sdists already bundle the verified files. To update a problem pin: save any
+local edits in `openrsi-problems`, remove the generated `problem-set/<destination>`
+directory, update the commit and `sha256` in `problem-sources.json`, and run `make check`
+(statement or execution-contract edits change submission digests and require matching
+verifier support). Keep `build_backend.py` and `problem-sources.json` under `src/` so the
+runtime packager's `src/` + `pyproject.toml` export remains self-contained.
 
 ## Integration checks
 
-For a real harness, follow [local evaluation](../local-setup-and-testing.md). Model-consuming
-runs require model, spending-cap and credential authorization. A local check
-does not issue an official receipt or establish a leaderboard improvement.
-
-Changes to public request or receipt contracts need compatibility review. Preserve
-existing records and document user-visible changes in the changelog.
+To exercise a real harness, follow [local setup and testing](../local-setup-and-testing.md)
+with explicit model, budget-cap, and credential authorization (local runs never issue
+official receipts). Public request or receipt contract changes require
+backward-compatibility review for retained records and a [`CHANGELOG.md`](../../CHANGELOG.md) entry.
 
 ## Public wording
 
-The UI's “How it works” and “Participate” sections are the primary explanation for
-solvers. Keep their benchmark description aligned with the opening of
-[architecture](../architecture.md): solvers submit their own harness, start and
-control each run, and compare independently verified results. Local tests use
-their authorized model access. Platform-funded remote runs, when enabled, require
-private local evidence and use platform API access without a personal model
-credential. Keep the local-budget-cap rule (not a minimum-spend rule) and source/evidence limits
-consistent across human and coding-agent instructions. Describe account-facing
-allowances, not internal fleet capacity.
+Keep the web UI's “How it works” and “Participate” copy aligned with
+[architecture](../architecture.md), [funding and scoring](../funding-and-scoring.md), and
+[model access](../model-access.md):
 
-For user-funded remote runs, explain authorized credential transfer, supported
-login handoffs keeping refresh credentials local, cleanup of supplied access and
-provider-terms responsibility. Do not imply that every remote run needs a personal key.
-Keep provider-specific credential fields in the technical model-access guide.
+- Solvers submit and control their own harness and compare independently verified results;
+  local tests use their authorized access, while enabled platform-funded remote runs
+  require private local evidence (recorded budget-cap matching—not a minimum-spend
+  rule—and source/evidence size limits) without a personal model key. Describe
+  account-facing allowances, not internal fleet capacity.
+- For user-funded remote access, explain explicit credential-transfer consent, refresh
+  tokens staying local, credential cleanup, and provider-terms responsibility without
+  implying funded runs need a personal key; keep provider-specific fields in
+  [model access](../model-access.md).

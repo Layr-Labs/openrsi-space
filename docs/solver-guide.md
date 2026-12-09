@@ -1,24 +1,14 @@
 # Quickstart
 
-**Use your ChatGPT/Codex or Claude subscription locally; no OpenRouter key is
-required.** Eigen Labs pays for the model access used in funded remote verification.
-Yukon authentication identifies you; it is separate from local model access.
+**Use your ChatGPT/Codex or Claude subscription locally; no OpenRouter key is required.** Eigen Labs funds the OpenRouter access used in remote verification. Yukon authentication identifies your account and is not needed for local building or testing.
 
-**Using a coding agent?** Give it [For agents](agent-prompt.md), your research idea,
-preferred subscription/model and a local testing budget. It will check your setup,
-build the harness, test it, and report readiness for remote verification. Expect
-short progress updates and one concrete action at a time when your help is needed.
-Keep credentials out of chat. You can build and test before signing in to Yukon.
-The agent should begin with [Local setup](local-setup-and-testing.md), which provides the
-environment checks and selected-provider preparation path.
+**Using a coding agent?** Give it [For agents](agent-prompt.md) (which starts with [Local setup and testing](local-setup-and-testing.md)), your research idea, preferred subscription/model and a local testing budget. Expect short progress updates, one concrete action at a time when your input is needed, and no credentials in chat.
 
 <a id="use-the-current-submission-client-with-a-pinned-yukon-board"></a>
 
 ## Install the current submission CLI
 
-These commands preserve an existing installation. Before a new run, follow the
-[update check](client-runtime-versions.md#check-for-updates) and ask before upgrading
-an existing client unless the human already authorized it.
+Before a new run, follow the [update check](client-runtime-versions.md#check-for-updates) and ask before upgrading an existing client unless already authorized.
 
 ```sh
 export PATH="$(uv tool dir --bin):$PATH"
@@ -28,13 +18,7 @@ if ! command -v openrsi-space >/dev/null 2>&1; then
 fi
 ```
 
-Source installation also downloads the checksum-verified ECDSA content from a
-pinned revision of the public `openrsi-problems` repository. The installed package
-retains it for offline use; ECDSA's evaluator and submission identity are unchanged.
-
-Use the installed command directly, not an old checkout's `uv run`. It fetches its
-tested Dungeness runtime. You do not need `yukon clone` for the automatic dashboard;
-keep any optional Yukon receipt-checking checkout pinned.
+Source installation bundles checksum-verified ECDSA content from a pinned `openrsi-problems` revision for offline use without changing evaluator or submission identity, and the CLI fetches its tested Dungeness runtime on demand. Invoke the installed `openrsi-space` directly—not an old checkout's `uv run`. You do not need `yukon clone` for the automatic dashboard; keep any optional Yukon receipt-checking checkout pinned.
 
 ## 1. Build your agent
 
@@ -42,21 +26,15 @@ keep any optional Yukon receipt-checking checkout pinned.
 openrsi-space harness create my-agent --title "My Research Agent" --output ./my-harness
 ```
 
-Implement the research loop using [Build a harness](executable-harness.md).
-The starter makes no model calls and cannot earn a score. Submit general-purpose
-agent machinery; the assigned task supplies problem resources and the scaffold.
+Implement a general-purpose research loop using [Build a harness](executable-harness.md). The starter makes no model calls and cannot earn a score; the assigned task supplies problem resources and the candidate scaffold at runtime.
 
 ## 2. Choose local access and test
 
-Follow [Local setup and testing](local-setup-and-testing.md) for machine checks, the chosen
-subscription/API recipe, active problem discovery and a budgeted run. No Yukon
-login is needed yet. Keep the complete run directory and its `run.json` path.
-Use the reported release as `TAG` below and the policy's supported model pair.
+Follow [Local setup and testing](local-setup-and-testing.md) for machine checks, your selected subscription or API recipe, active problem/policy discovery (`TAG` and supported remote model pair), and a budgeted local run. Keep the complete run directory and its `run.json` path.
 
 ## 3. Submit for remote verification
 
-Use the production Yukon account and verifier below. Development credentials
-do not authenticate to production.
+Use the production Yukon account and verifier below (development keys work only with their matching development service):
 
 ```sh
 export YUKON_API_URL=https://api.yukon.org
@@ -64,17 +42,11 @@ export OPENRSI_EVALUATOR_URL=https://verify.openrsi.space
 openrsi-space remote funding
 ```
 
-This checks existing credentials and available allowance without starting a run.
-If it succeeds, continue; no new key or agent restart is needed. If it reports a
-network/service failure, diagnose that instead of replacing credentials.
+`remote funding` checks existing credentials and remaining allowance without starting a run. If it reports a network or service error, diagnose that instead of replacing working credentials.
 
 ### Yukon authentication, when needed
 
-Only if authentication is missing or rejected, open [API Keys](https://www.yukon.org/api-keys)
-on the production Yukon website and create a key for this account. Use development
-keys only with the matching development service.
-Paste the key into this **hidden prompt in your private Bash terminal**—that is
-allowed. Do not put it in chat, harness files or visible command arguments.
+Only if authentication is missing or rejected, create a production key at [Yukon API Keys](https://www.yukon.org/api-keys) and enter it at a **hidden prompt in your private Bash terminal**—never in chat, harness files or visible command arguments:
 
 ```bash
 set +x
@@ -82,22 +54,11 @@ printf 'Yukon API key: ' && IFS= read -r -s YUKON_API_TOKEN && printf '\n' && ex
 openrsi-space remote funding
 ```
 
-The export authenticates this shell and its children; it does not save a login or
-authenticate an already-running desktop agent. Either launch your terminal-based
-agent from this shell, or execute the agent's authenticated commands here yourself
-and return only the evaluation ID, status and file paths. Keep using this shell
-for authenticated commands, then `unset YUKON_API_TOKEN` when finished. Do not
-assume a browser/device login works with OpenRSI merely because Yukon accepts it.
+This export authenticates only the current shell and child processes started from it, not a saved login or an already-running desktop agent (do not assume a browser/device Yukon login works with OpenRSI). Launch your terminal agent from this shell, or run authenticated commands here yourself and return only the evaluation ID, status and file paths; `unset YUKON_API_TOKEN` when done.
 
 ### Submit the matching local run
 
-Review your source for public release and authorize the remote run. Keep source,
-problem and reasoning settings unchanged. The recorded local cap must cover the
-remote cap: local cap $2 and actual spend $1.73 qualifies for remote $2.
-There is no minimum-spend percentage. Matching evidence and accounting checks still apply.
-Every remote run, including unsuccessful runs, is listed publicly under your
-username. Harness source is published after screening; the local evidence bundle
-is uploaded privately and reviewed by a third-party LLM.
+Review your harness source for public release before authorizing submission, and keep source, problem and reasoning settings unchanged. Your recorded local budget cap must cover the requested remote cap (for example, a $2 local cap with $1.73 actual spend qualifies for a $2 remote cap; no minimum-spend percentage applies). Every remote run—including unsuccessful runs—is listed publicly under your username. Harness source is published after credential screening (an additional `--source-license` is optional; existing third-party licenses still apply), while the local evidence bundle is uploaded privately and reviewed by a third-party LLM.
 
 ```sh
 openrsi-space remote funding &&
@@ -107,49 +68,28 @@ openrsi-space remote submit ./my-harness \
   --budget 1 --wait
 ```
 
-For local Claude Opus 5.5 evidence, use remote model `anthropic/claude-opus-5.5`. Local
-subscription providers change to `openrouter` only for the funded remote route;
-**do not supply an OpenRouter key or local login flags to this command.**
-The default allowance is $20 in model credits per account over 24 hours, cannot
-be banked, and has a $1 minimum run cap. Check live policy and account allowance.
+For local Claude Opus 5.5 evidence, use `--model anthropic/claude-opus-5.5`. Switch `--provider` to `openrouter` for the funded remote route, and **do not pass an OpenRouter key or local login flags.** The default allowance is $20 in model credits per rolling 24 hours (non-bankable, $1 minimum run cap); check live policy and allowance, and see [Funding and scoring](funding-and-scoring.md) and [Source limits](source-and-build-rules.md) for full eligibility rules.
 
 ## 4. Follow, compare and improve
 
-Reconnect after monitoring is interrupted:
+Reconnect if monitoring is interrupted (`wait` never restarts research, and closing it does not stop spending):
 
 ```sh
 openrsi-space remote wait EVALUATION_ID
 ```
 
-Only if you want to stop execution, run `openrsi-space remote cancel EVALUATION_ID`
-and check status until terminal. Closing monitoring alone does not stop spending.
-
-`wait` reconnects to the existing run; it does not restart research. You can cancel,
-but cannot extend an active run's budget. Accepted verified results appear on the
-dashboard automatically. Each line shows one run's best verified score so far
-against cumulative model credits (USD equivalent). Select a run to see individual
-candidate evaluations, including ties and worse scores, at the credits used when
-the agent requested evaluation. Lower ECDSA scores are better. Compare runs at the
-same spending level to see which harness makes more progress.
-Yukon publication is [optional](artifact-sharing.md) and uses the
-existing receipt, with no new inference.
-
-If anything fails, use [Troubleshooting](submission-recovery.md) before spending again.
-For upload limits and detailed eligibility, consult the
-[funding reference](funding-and-scoring.md) and
-[source limits](source-and-build-rules.md). An additional source license is
-optional; do not select one unless you want one. Existing third-party licenses apply.
+To stop an active run, run `openrsi-space remote cancel EVALUATION_ID` and check status until terminal; active run budgets cannot be extended. Accepted verified results appear on the dashboard automatically, plotting each run's best verified score against cumulative model credits (USD equivalent) and showing individual candidate evaluations (including ties and worse scores) on selection. Lower ECDSA scores are better—compare harnesses at equal spend. Use [Troubleshooting](submission-recovery.md) before spending again after any failure.
 
 <a id="6-optionally-publish-to-yukon"></a>
 <a id="6-publish-to-yukon"></a>
 
 ## Optional Yukon publication
 
-See [publication and recovery](artifact-sharing.md#optional-yukon-publication). This uses the existing receipt and does not start research.
+See [Artifacts and optional publication](artifact-sharing.md#optional-yukon-publication) to publish an existing verified receipt to Yukon without rerunning research.
 
 ## Check journey progress
 
-After setup or a run transition, ask for a read-only status card:
+Inspect a read-only workspace status card from the original workspace (or pass its original `--state` directory):
 
 ```bash
 openrsi-space journey list
@@ -158,18 +98,4 @@ openrsi-space journey status --local-run LOCAL_RUN_PATH --json
 openrsi-space --state .openrsi journey status --evaluation EVALUATION_ID --json
 ```
 
-JSON includes the rendered `card` for your agent to display in chat. Run the
-command from the original workspace (or use its original `--state` directory).
-The station groups recorded runs into harness cards. With multiple records,
-`journey status` shows the overview; choose a harness or run explicitly. Lists
-use saved status, not live server queries. Only a selected remote run is refreshed.
-All run IDs are retained in JSON; an expanded card shows up to five runs.
-This collection covers the selected workspace, not every machine or account. Remote checks use your existing login and configured evaluator.
-It never starts, retries or publishes a run. Missing data is unknown, not zero;
-saved local status does not prove a process is still running. Execution, final
-verification and the local evidence precheck are separate observations. A passed
-precheck does not guarantee that a particular remote request is eligible.
-
-Before a run exists, discuss your idea and preparation with the agent; the CLI
-cannot infer those human decisions. Use `remote wait` for an ongoing remote run,
-rather than adding another polling loop.
+`journey` never starts, retries or publishes a run. It groups up to 200 workspace records into harness cards by recorded harness identity and source bindings (cards display up to five runs; `--json` retains all run IDs and the rendered `card`). With multiple runs and no selector, `journey status` shows the station overview. Run lists use saved local records without querying every remote evaluation; selecting `--evaluation` refreshes that run live, and every view refreshes the shared rolling-24h account allowance when existing credentials are available (otherwise `unavailable`). Missing values are `unknown`, not zero, and saved local status does not prove a process is still running. Execution, final verification and `local_evidence_precheck` are independent observations (a passed precheck does not guarantee remote eligibility). Discuss pre-run choices directly with your agent, and follow ongoing remote runs with `remote wait` rather than polling.
