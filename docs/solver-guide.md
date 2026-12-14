@@ -68,7 +68,7 @@ openrsi-space remote submit ./my-harness \
   --budget 1 --wait
 ```
 
-For local Claude Opus 5.5 evidence, use `--model anthropic/claude-opus-5.5`. Switch `--provider` to `openrouter` for the funded remote route, and **do not pass an OpenRouter key or local login flags.** The default allowance is $20 in model credits per rolling 24 hours (non-bankable, $1 minimum run cap); check live policy and allowance, and see [Funding and scoring](funding-and-scoring.md) and [Source limits](source-and-build-rules.md) for full eligibility rules.
+For local Claude Opus 5.5 evidence, use `--model anthropic/claude-opus-5.5`. Switch `--provider` to `openrouter` for the funded remote route, and **do not pass an OpenRouter key or local login flags.** Add `--track ID` to submit to a specific research track (applying that track's limits and runtime resources on the evaluator). The default allowance is $20 in model credits per rolling 24 hours (non-bankable, $1 minimum run cap); check live policy and allowance, and see [Funding and scoring](funding-and-scoring.md) and [Source limits](source-and-build-rules.md) for full eligibility rules.
 
 ## 4. Follow, compare and improve
 

@@ -25,10 +25,22 @@ from .state import request_lock, private_json, export_private_json
 from . import transport
 
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
+TRACK_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+
+
+def validate_track_id(track_id):
+    if not isinstance(track_id, str) or not TRACK_ID_RE.fullmatch(track_id):
+        raise OpenRSIError(
+            "Invalid track_id; expected 1-64 lowercase alphanumeric or hyphen characters starting with an alphanumeric."
+        )
+    return track_id
+
 
 def request_body(submission: Path, base: str, *, judge=None, context=None,
                  evaluation_overrides=None, pricing=None, check_pricing=True, execution=None,
-                 publication=None, problem_release=None) -> dict:
+                 publication=None, problem_release=None, track_id=None) -> dict:
+    if track_id is not None:
+        validate_track_id(track_id)
     from openrsi_space.publication import publication_choices
     publication = publication_choices(publication, require_public=True)
     config = evaluation_config(submission / "evaluation.json", evaluation_overrides,
@@ -58,13 +70,16 @@ def request_body(submission: Path, base: str, *, judge=None, context=None,
         if not fixture_path:
             raise OpenRSIError("Local-test mode requires OPENRSI_LOCAL_PROBLEM_SET.")
         problem_set, mode = read_json(Path(fixture_path)), "local-test"
-    return {"protocol": PROTOCOL,
+    body = {"protocol": PROTOCOL,
             "source": {"digest": snapshot["version"], "archive_base64": base64.b64encode(archive).decode()},
             "evaluation": config, "problem_set": problem_set,
             "publication": publication,
             "pricing": pricing_schedule() if pricing is None else pricing,
             "evidence_mode": mode, "judge": judge if judge is not None else judge_input(None),
             "context": context if context is not None else {"kind": "yukon-solver"}}
+    if track_id is not None:
+        body["track_id"] = track_id
+    return body
 
 
 def source_snapshot(submission, execution=None):
@@ -92,13 +107,14 @@ class RemoteClient:
         return legacy if legacy.is_file() else self.state / "remote/pending" / name
 
     def submit(self, submission: Path, *, judge=None, model_token=None, evaluation_overrides=None,
-               execution=None, publication=None, problem_release=None, local_check=None, auto_publication=None, _quote_retry=False):
+               execution=None, publication=None, problem_release=None, track_id=None,
+               local_check=None, auto_publication=None, _quote_retry=False):
         if os.environ.get("GITHUB_ACTIONS") == "true":
             raise OpenRSIError("GitHub Actions must retrieve an existing result through openrsi-space yukon-run.")
         submission = submission.resolve()
         body = request_body(submission, self.base, judge=judge, evaluation_overrides=evaluation_overrides,
                             check_pricing=False, execution=execution, publication=publication,
-                            problem_release=problem_release)
+                            problem_release=problem_release, track_id=track_id)
         from openrsi_space.credentials import require_remote_models, decode_remote_access
         require_remote_models(evaluation_models(body['evaluation']))
         if local_check is not None:
@@ -191,7 +207,8 @@ class RemoteClient:
             return self.submit(submission, judge=judge, model_token=model_token,
                                evaluation_overrides=evaluation_overrides, execution=execution,
                                publication=publication, problem_release=problem_release,
-                               local_check=local_check, auto_publication=auto_publication, _quote_retry=True)
+                               track_id=track_id, local_check=local_check,
+                               auto_publication=auto_publication, _quote_retry=True)
         return {"evaluation_id": identity, "request_id": request["request_id"],
                 "source_digest": body["source"]["digest"], "evidence_mode": body["evidence_mode"],
                 **({"publication": {"state": "pending", "benchmark_id": auto_publication['benchmark_id']}}

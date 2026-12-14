@@ -46,7 +46,10 @@ uv tool install --force --refresh "git+https://github.com/Layr-Labs/openrsi-spac
 Record the new revision, rerun `--prepare-only` checks, and use the client's tested
 Dungeness pin rather than tracking Dungeness `main` independently.
 
-The current default is `b578c04e9a32cbd717815730fa8eafb2a1f51e5f`.
+The current default is `7954e5adbd8d9b4e42243338db5fdd86c7e6f3bf`.
+It adds `package-runner-v1` and `package-interactive-eval-v1` (`dungeness run-package`)
+for local `openrsi-problem-v1` package runs (`openrsi-space local run --problem-dir`) on
+top of `b578c04e9a32cbd717815730fa8eafb2a1f51e5f` gateway-mediated evaluation.
 It routes `evaluate` through the gateway (`/evaluator/status` and `/evaluator/score`)
 under `gateway-mediated-evaluator-v1`: the gateway owns the submission cap, dedicated
 evaluation queue (separate from model-request slots), ordered `evaluation.completed`

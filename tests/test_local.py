@@ -350,10 +350,33 @@ class LocalRunTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('OPENRSI_DUNGENESS'), 'Requires a real clean Dungeness checkout')
     def test_public_local_package_compiles_with_real_dungeness(self):
+        self._assert_runtime_compiles('openai-chatgpt', 'gpt-6-astra')
+
+    @unittest.skipUnless(os.environ.get('OPENRSI_DUNGENESS'), 'Requires a real clean Dungeness checkout')
+    def test_parallel_evaluation_slots_compile_with_real_dungeness(self):
+        from openrsi_space.integrations.dungeness.runtime_contract import missing_capabilities
+        runtime_file = self.root / 'runtime.json'
+        write_json(runtime_file, {'evaluation': {'max_parallel_evaluations': 2}})
+        source = Path(os.environ['OPENRSI_DUNGENESS'])
+        if missing_capabilities(source, 'gateway-mediated-evaluator-v1'):
+            # A runtime without gateway-mediated evaluation must not silently run one slot.
+            self.source = source
+            self.assertEqual(self.cli('--prepare-only', '--runtime-file', str(runtime_file)), 1)
+            self.assertIn('gateway-mediated-evaluator-v1', self.err.getvalue())
+            return
+
+        def inspect(compose):
+            for service, name in (('dev-scorer', 'MAX_PARALLEL_EVALUATIONS'),
+                                  ('gateway', 'DUNGENESS_MAX_PARALLEL_EVALUATIONS')):
+                self.assertEqual(compose['services'][service]['environment'][name], '2')
+        self._assert_runtime_compiles('openai', 'gpt-5.6-sol', '--runtime-file', str(runtime_file),
+                                      inspect=inspect)
+
+    def _assert_runtime_compiles(self, provider, model, *extra, inspect=None):
         from datetime import datetime, timezone
         import yaml
         self.source = Path(os.environ['OPENRSI_DUNGENESS'])
-        self.assertEqual(self.cli('--prepare-only', provider='openai-chatgpt', model='gpt-6-astra'), 0,
+        self.assertEqual(self.cli('--prepare-only', *extra, provider=provider, model=model), 0,
                          self.err.getvalue())
         metadata = self.metadata()
         runtime = Path(metadata['runtime'])
@@ -394,8 +417,9 @@ class LocalRunTests(unittest.TestCase):
             self.assertTrue(compose['services']['problem']['read_only'])
             self.assertTrue(compose['networks']['agent_internal']['internal'])
             self.assertNotIn('ports', compose['services']['problem'])
-            self.assertEqual(compose['services']['main']['environment']['OPENAI_API_KEY'], 'testbed')
-            self.assertNotIn('DUNGENESS_CHATGPT_AUTH_FILE', compose['services']['main']['environment'])
+            if provider == 'openai-chatgpt':
+                self.assertEqual(compose['services']['main']['environment']['OPENAI_API_KEY'], 'testbed')
+                self.assertNotIn('DUNGENESS_CHATGPT_AUTH_FILE', compose['services']['main']['environment'])
             self.assertEqual(read_json(rendered / 'environment/problem-service/task.json')['statement'],
                              problem_statement('ecdsa.fail'))
             candidate = rendered / 'environment/workspace/src/point_add'
@@ -407,6 +431,8 @@ class LocalRunTests(unittest.TestCase):
                 self.assertIn('pub mod point_add_sdk;', (evaluator / 'src/lib.rs').read_text())
                 self.assertIn('&[1, 64, 512, NUM_TESTS]',
                               (evaluator / 'src/bin/eval_circuit.rs').read_text())
+            if inspect is not None:
+                inspect(compose)
         finally:
             if rendered:
                 shutil.rmtree(rendered.parent)

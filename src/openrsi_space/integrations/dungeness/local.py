@@ -1,6 +1,6 @@
 """Local Dungeness runs with public model preflight; no Yukon login or receipts."""
 from openrsi_space.compatibility import LEGACY_STATE, PROBLEM_DIGEST_LABEL, RUNTIME_NAMESPACE
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
@@ -9,16 +9,25 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import uuid
 
-from openrsi_space.common import OpenRSIError, canonical, extract_bundle, now, read_json, snapshot_directory, write_json
+from openrsi_space.common import (
+    OpenRSIError, canonical, extract_bundle, finite_number, now, read_json,
+    snapshot_directory, write_json,
+)
 from openrsi_space.harnesses import executable
 from openrsi_space.integrations.dungeness.agent import install_agent, model_profile
 from openrsi_space.challenge.catalog import get_problem, git, problem_statement, initial_problems
 from openrsi_space.contracts.results import digest
-from openrsi_space.challenge.preparation import install_task, require_problem_service_runtime, write_yaml
+from openrsi_space.challenge.preparation import (
+    install_task, merge_runtime_resources, require_problem_service_runtime,
+    runtime_model_concurrency, validate_runtime_override, write_yaml,
+)
 from openrsi_space.contracts.accounting import evaluation_models, pricing_schedule
 from openrsi_space.credentials import provider_environment
+from openrsi_space.job_control import cancellation_scope, check_cancelled, group_exists, signal_group
 
 
 def validate_credential_locations(args):
@@ -89,20 +98,116 @@ def temporary_environment(access):
             access.clear()
 
 
-def problem_files(selected):
+def _read_json_file(path: Path, label: str) -> dict:
+    target = Path(path).expanduser()
+    try:
+        document = read_json(target)
+    except OSError as error:
+        raise OpenRSIError(f'Could not read {label} {target}: {error.strerror or error}.') from None
+    except json.JSONDecodeError as error:
+        raise OpenRSIError(f'Invalid JSON in {label} {target}: {error.msg}.') from None
+    if not isinstance(document, dict):
+        raise OpenRSIError(f'{label.capitalize()} {target} must be a JSON object.')
+    return document
+
+
+def load_runtime_file(path: Path) -> dict:
+    """Load and validate a runtime override JSON file (bare runtime object or {"runtime": ...})."""
+    document = _read_json_file(path, 'runtime file')
+    raw = document['runtime'] if 'runtime' in document else document
+    if raw is None:
+        raise OpenRSIError('Runtime file must contain a nonempty runtime object.')
+    return validate_runtime_override(raw)
+
+
+def load_track_file(path: Path, selected: dict, evaluation: dict | None = None) -> dict | None:
+    """Load a track.json file, validate problem binding and run_limits, and return its runtime override."""
+    document = _read_json_file(path, 'track file')
+    if 'schema_version' in document and document['schema_version'] != 1:
+        raise OpenRSIError('Track file must have schema_version 1.')
+    if 'kind' in document and document['kind'] != 'research-track':
+        raise OpenRSIError('Track file must have kind "research-track".')
+    problem = document.get('problem')
+    if problem is not None:
+        if not isinstance(problem, dict):
+            raise OpenRSIError('Track file problem binding must be an object.')
+        bound_id = problem.get('id')
+        if bound_id is not None and bound_id != selected['id']:
+            raise OpenRSIError(
+                f"Track file binds problem {bound_id!r}, which does not match selected problem {selected['id']!r}."
+            )
+        bound_release = problem.get('release')
+        if bound_release is not None and bound_release != selected['release']:
+            raise OpenRSIError(
+                f"Track file binds problem release {bound_release!r}, which does not match selected release {selected['release']!r}."
+            )
+    run_limits = document.get('run_limits')
+    if run_limits is not None:
+        if not isinstance(run_limits, dict):
+            raise OpenRSIError('Track file run_limits must be an object.')
+        max_seconds = run_limits.get('max_seconds')
+        if max_seconds is not None and (type(max_seconds) is not int or max_seconds < 1):
+            raise OpenRSIError('Track file run_limits.max_seconds must be a positive integer.')
+        max_credits = run_limits.get('max_model_credits')
+        if max_credits is not None:
+            try:
+                max_credits = finite_number(max_credits)
+            except OpenRSIError:
+                raise OpenRSIError('Track file run_limits.max_model_credits must be a positive finite number.') from None
+            if max_credits <= 0:
+                raise OpenRSIError('Track file run_limits.max_model_credits must be a positive finite number.')
+        if evaluation is not None:
+            track_label = document.get('id') or str(path)
+            warnings = []
+            if max_seconds is not None and evaluation.get('limits', {}).get('max_seconds', 0) > max_seconds:
+                warnings.append(
+                    f"local max_seconds ({evaluation['limits']['max_seconds']}) exceeds track limit ({max_seconds})"
+                )
+            if max_credits is not None and evaluation.get('max_model_credits', 0) > max_credits:
+                warnings.append(
+                    f"local max_model_credits ({evaluation['max_model_credits']:g}) exceeds track limit ({max_credits:g})"
+                )
+            if warnings:
+                print(
+                    f"Note: track {track_label!r} run_limits: " + '; '.join(warnings) + '.',
+                    file=sys.stderr, flush=True,
+                )
+    runtime = document.get('runtime')
+    return validate_runtime_override(runtime) if runtime is not None else None
+
+
+def resolve_local_runtime_override(selected: dict, evaluation: dict | None = None, *,
+                                   track_file: Path | str | None = None,
+                                   runtime_file: Path | str | None = None) -> dict | None:
+    if track_file is not None and runtime_file is not None:
+        raise OpenRSIError('Use either --track-file or --runtime-file, not both.')
+    if track_file is not None:
+        return load_track_file(Path(track_file), selected, evaluation=evaluation)
+    if runtime_file is not None:
+        return load_runtime_file(Path(runtime_file))
+    return None
+
+
+def problem_files(selected, *, runtime_override=None):
     """Stable local package bytes, also used to recognize older local records."""
     document = {
         'schema_version': 1, 'kind': 'problem', 'id': selected['id'], 'title': selected['title'],
         'slug': selected['slug'], 'release': selected['release'],
         'metric': selected['metric'], 'execution': selected['dungeness'],
     }
+    runtime = merge_runtime_resources(selected.get('runtime'), runtime_override)
+    if runtime:
+        document['runtime'] = runtime
     return {'problem.json': (json.dumps(document, indent=2, ensure_ascii=False) + '\n').encode(),
             'instructions.md': problem_statement(selected['id']).encode()}
 
 
-def prepare(state, package, source, evaluation, *, problem_id='ecdsa.fail', problem_release=None, pricing_path=None):
+def prepare(state, package, source, evaluation, *, problem_id='ecdsa.fail', problem_release=None,
+            pricing_path=None, runtime_override=None):
     from openrsi_space.credentials import require_active_models
     require_active_models(evaluation_models(evaluation))
+    if runtime_override is not None:
+        runtime_override = validate_runtime_override(runtime_override)
     selected = get_problem(problem_id, release=problem_release)
     problem_set_digest = digest(initial_problems(release=problem_release))
     source = source.expanduser().resolve()
@@ -138,7 +243,7 @@ def prepare(state, package, source, evaluation, *, problem_id='ecdsa.fail', prob
     extract_bundle(harness_bytes, folder / 'inputs/harness')
     problem_path = folder / 'inputs/problem'
     problem_path.mkdir(parents=True)
-    for name, content in problem_files(selected).items():
+    for name, content in problem_files(selected, runtime_override=runtime_override).items():
         (problem_path / name).write_bytes(content)
     problem, problem_bytes = snapshot_directory(problem_path)
     (folder / 'problem.zip').write_bytes(problem_bytes)
@@ -149,7 +254,8 @@ def prepare(state, package, source, evaluation, *, problem_id='ecdsa.fail', prob
     git(runtime, 'checkout', '--quiet', '--detach', source_commit)
     strategy_file = folder / 'inputs/harness/instructions.md'
     assigned = install_task(runtime, problem_path, problem,
-                            strategy_file.read_text() if strategy_file.is_file() else '', run_id)
+                            strategy_file.read_text() if strategy_file.is_file() else '', run_id,
+                            runtime_override=runtime_override)
     task_input = {
         'schema_version': 1, 'problem': {k: problem[k] for k in ('id', 'version')},
         'harness': {k: harness[k] for k in ('id', 'version')},
@@ -172,7 +278,9 @@ def prepare(state, package, source, evaluation, *, problem_id='ecdsa.fail', prob
         'task': assigned['task'], 'agent': agent, 'checkpoint': assigned['checkpoint'],
         'budget': task_input['budget'], 'initialization': assigned['initialization'],
         'web_search': {'profile': 'web-search-profile:system/dungeness/disabled-v1'},
-        'model_access': {'models': resolved, 'max_parallel_requests': 4,
+        'model_access': {'models': resolved,
+                         'max_parallel_requests': runtime_model_concurrency(
+                             problem['document'], runtime_override=runtime_override),
                          'bounded_requests': True, 'max_output_tokens': 65536,
                          'request_reservation_usd': min(evaluation['max_model_credits'] / 4, 1)},
         'runtime': {'env_file': str(env_file)},
@@ -196,41 +304,129 @@ def prepare(state, package, source, evaluation, *, problem_id='ecdsa.fail', prob
         'evaluation': evaluation, 'build_id': built['id'],
         'problem': task_input['problem'], 'harness': task_input['harness'],
         'initialization': assigned['initialization'],
+        **({'runtime_override': runtime_override} if runtime_override is not None else {}),
     }
     write_json(folder / 'run.json', metadata)
     return metadata
 
 
+class _RunInterrupted(KeyboardInterrupt):
+    def __init__(self, number):
+        self.code = 128 + number
+        super().__init__(self.code)
+
+
+_STOP_STAGES = ((signal.SIGINT, 60), (signal.SIGTERM, 15), (signal.SIGKILL, 5))
+
+
+@contextmanager
+def _trap_stop_signals():
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    received = {}
+
+    def receive(number, _frame):
+        received.setdefault('number', number)
+
+    def check():
+        if received:
+            raise _RunInterrupted(received['number'])
+
+    previous_handlers = {}
+    try:
+        for number in (signal.SIGHUP, signal.SIGTERM):
+            handler = signal.getsignal(number)
+            if handler not in (signal.SIG_IGN, None):
+                signal.signal(number, receive)
+                previous_handlers[number] = handler
+        with cancellation_scope(check):
+            yield
+    finally:
+        for number, handler in previous_handlers.items():
+            signal.signal(number, handler)
+
+
+def _stop_runtime(process):
+    _print_runtime_output('Stopping local run…', sys.stderr)
+    for sig, grace in _STOP_STAGES:
+        try:
+            signal_group(process.pid, sig)
+        except PermissionError:
+            if process.poll() is None:
+                with suppress(PermissionError, ProcessLookupError):
+                    process.send_signal(sig)
+        deadline = time.monotonic() + grace
+        while process.poll() is None or group_exists(process.pid):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.05, remaining))
+        else:
+            return
+
+
+def _print_runtime_output(message, stream):
+    with suppress(OSError):
+        if stream is sys.__stdout__ or stream is sys.__stderr__:
+            stream.flush()
+            with open(stream.fileno(), 'w', encoding=stream.encoding, errors=stream.errors, closefd=False) as output:
+                print(message, file=output)
+        else:
+            print(message, file=stream, flush=True)
+
+
 def execute_process(command, runtime, environment):
+    check_cancelled()
     process = subprocess.Popen(command, cwd=runtime, env=environment, start_new_session=True)
     try:
+        check_cancelled()
+        progress_interval = 15
+        next_progress = time.monotonic() + progress_interval
         while True:
             try:
-                return process.wait(timeout=15)
+                code = process.wait(timeout=0.25)
             except subprocess.TimeoutExpired:
+                check_cancelled()
+                if time.monotonic() < next_progress:
+                    continue
+                next_progress = time.monotonic() + progress_interval
                 from .diagnostics import document
                 run_id = command[command.index('--run-id') + 1]
                 path = Path(runtime)/'runs/projects/catalyst'/run_id/'usage/summary.json'
                 usage = document(path).get('usage', {})
                 count = usage.get('model_requests', 0)
                 spend = usage.get('model_cost_usd', usage.get('normalized_usd'))
-                print(f'Local run: {count if type(count) is int else 0} model requests; '
-                      f'usage USD equivalent: {spend if type(spend) in (int, float) else "pending"}. '
-                      f'Live accounting: {path}', file=sys.stderr, flush=True)
-    except KeyboardInterrupt:
-        # Let Dungeness stop its containers before temporary access disappears.
-        for sig, timeout in ((signal.SIGINT, 60), (signal.SIGTERM, 15), (signal.SIGKILL, 5)):
-            if process.poll() is not None:
-                break
-            os.killpg(process.pid, sig)
-            try:
-                process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                continue
+                _print_runtime_output(f'Local run: {count if type(count) is int else 0} model requests; '
+                                      f'usage USD equivalent: {spend if type(spend) in (int, float) else "pending"}. '
+                                      f'Live accounting: {path}', sys.stderr)
+            else:
+                check_cancelled()
+                return code
+    except BaseException:
+        if process.poll() is None or group_exists(process.pid):
+            _stop_runtime(process)
         raise
 
 
 def run(args, state):
+    if getattr(args, 'problem_dir', None) is not None:
+        if getattr(args, 'problem', None) is not None or getattr(args, 'problem_release', None) is not None:
+            raise OpenRSIError('--problem-dir cannot be combined with --problem or --problem-release.')
+        from openrsi_space.integrations.dungeness.local_package import run_cli
+        return run_cli(args, state)
+    for flag, attr in (
+        ('--interactive-evaluation', 'interactive_evaluation'),
+        ('--openrsi-problems', 'openrsi_problems'),
+        ('--gateway-image', 'gateway_image'),
+        ('--evaluator-image', 'evaluator_image'),
+        ('--offline', 'offline'),
+    ):
+        value = getattr(args, attr, None)
+        if value not in (None, False):
+            raise OpenRSIError(f'{flag} requires --problem-dir.')
+    problem_id = args.problem if getattr(args, 'problem', None) is not None else 'ecdsa.fail'
     from openrsi_space.client.configuration import evaluation_config
     overrides = {key: getattr(args, key) for key in
                  ('provider', 'model', 'reasoning_effort', 'budget', 'max_tokens', 'max_seconds')
@@ -241,6 +437,13 @@ def run(args, state):
     from openrsi_space.credentials import require_active_models
     require_active_models(evaluation_models(evaluation))
     validate_credential_locations(args)
+    selected = get_problem(problem_id, release=args.problem_release)
+    runtime_override = resolve_local_runtime_override(
+        selected,
+        evaluation,
+        track_file=getattr(args, 'track_file', None),
+        runtime_file=getattr(args, 'runtime_file', None),
+    )
     if not getattr(args, 'local_only', False):
         from openrsi_space.client.model_preflight import check
         prices = read_json(Path(args.pricing)) if args.pricing else pricing_schedule()
@@ -263,8 +466,9 @@ def run(args, state):
     try:
         runtime_source = resolve(args.dungeness)
         metadata = prepare(state, Path(args.package), runtime_source, evaluation,
-                           problem_id=args.problem, problem_release=args.problem_release,
-                           pricing_path=Path(args.pricing) if args.pricing else None)
+                           problem_id=problem_id, problem_release=args.problem_release,
+                           pricing_path=Path(args.pricing) if args.pricing else None,
+                           runtime_override=runtime_override)
         if args.prepare_only:
             print(json.dumps(metadata, indent=2))
             return 0
@@ -273,7 +477,7 @@ def run(args, state):
         write_json(output, metadata)
         try:
             executable.inspect_build(state, metadata['build_id'])
-            with temporary_environment(access) as (env_file, environment):
+            with _trap_stop_signals(), temporary_environment(access) as (env_file, environment):
                 command = [sys.executable, str(Path(metadata['runtime']) / 'dungeness'), 'run',
                            metadata['spec_path'], '--namespace', RUNTIME_NAMESPACE, '--run-id', metadata['id'],
                            '--env-file', str(env_file), '--keep-render', '--keep-images',
@@ -281,9 +485,9 @@ def run(args, state):
                 code = execute_process(command, metadata['runtime'], environment)
             metadata.update(status='completed' if code == 0 else 'failed', exit_code=code,
                             runtime_exit_code=code)
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as error:
             metadata['status'] = 'cancelled'
-            code = 130
+            code = error.code if isinstance(error, _RunInterrupted) else 130
         except BaseException:
             metadata['status'] = 'failed'
             raise

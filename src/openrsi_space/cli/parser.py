@@ -93,10 +93,29 @@ def build_parser():
     local_sub = local.add_subparsers(dest="operation", required=True)
     local_run = local_sub.add_parser("run", help="Build, prepare, and run a harness with metered local model access.")
     local_run.add_argument("package", help="Harness source directory.")
-    local_run.add_argument("--dungeness", help="Override the managed, pinned runtime with a clean Dungeness checkout.")
-    local_run.add_argument("--problem", default="ecdsa.fail")
+    local_run.add_argument("--dungeness", "--dungeness-dir", dest="dungeness",
+                           help="Override the managed, pinned runtime with a clean Dungeness checkout.")
+    local_run.add_argument("--problem", default=None,
+                           help="Bundled problem ID (default: ecdsa.fail when --problem-dir is omitted).")
     local_run.add_argument("--problem-release", choices=list(PROBLEM_RELEASES),
                            help="Pinned problem release: v1 has eight licensed papers bundled for offline preparation.")
+    local_run.add_argument("--problem-dir", type=Path, metavar="PATH",
+                           help="Run a local openrsi-problem-v1 package directory through dungeness run-package.")
+    local_run.add_argument("--openrsi-problems", type=Path, metavar="PATH",
+                           help="openrsi-problems checkout providing package tools (auto-detected when --problem-dir is inside it).")
+    local_run.add_argument("--interactive-evaluation", action="store_true", default=False,
+                           help="Opt in to interactive /evaluate through Dungeness gateway_evaluator.py (default: false).")
+    local_run.add_argument("--gateway-image", metavar="IMAGE",
+                           help="Override the auto-built cached Dungeness gateway image (tag or sha256 digest).")
+    local_run.add_argument("--evaluator-image", metavar="IMAGE",
+                           help="Override the auto-built cached problem evaluator image (tag or sha256 digest).")
+    local_run.add_argument("--offline", action="store_true", default=False,
+                           help="Run a local package offline without model access or credentials.")
+    local_runtime = local_run.add_mutually_exclusive_group()
+    local_runtime.add_argument("--track-file", type=Path, metavar="PATH",
+                               help="Apply runtime overrides (and check problem binding/run_limits) from a track.json file.")
+    local_runtime.add_argument("--runtime-file", type=Path, metavar="PATH",
+                               help="Apply runtime overrides from a JSON file containing a runtime object or {\"runtime\": ...}.")
     local_run.add_argument("--provider")
     local_run.add_argument("--model")
     local_run.add_argument("--reasoning-effort", choices=["none", "low", "medium", "high", "xhigh", "max"])
@@ -140,6 +159,8 @@ def build_parser():
     remote_submit.add_argument("package", help="Path to your harness source directory.")
     remote_submit.add_argument("--problem-release", choices=list(PROBLEM_RELEASES),
                                help="Must match the evaluator's assigned release; default: v1.")
+    remote_submit.add_argument("--track", metavar="ID",
+                               help="Optional research track ID; applies track limits and runtime resources on the evaluator.")
     publication_options(remote_submit)
     publication_command = remote_sub.add_parser('publication', help='Inspect Yukon publication without starting research.')
     publication_command.add_argument('id', help='Evaluation UUID; use the original --state directory.')

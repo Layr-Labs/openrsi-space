@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Pin Dungeness `7954e5a` (`package-runner-v1` and `package-interactive-eval-v1`)
+  and route `openrsi-space local run --problem-dir` through `dungeness
+  run-package` (with opt-in `--interactive-evaluation`, `--gateway-image`,
+  `--evaluator-image`, `--openrsi-problems`, and `--offline`). Local package
+  runs record `evidence: "local-development"` with `local_evidence_eligible:
+  false` and are rejected by platform-funded local evidence export.
+- Research tracks and runtime resources: `remote submit --track ID` sends an
+  optional `track_id`, and `local run --track-file`/`--runtime-file` apply a
+  track's runtime block locally. Problem and track `runtime` blocks map onto the
+  Dungeness task and run spec (`max_parallel_model_requests`); omitted fields
+  keep the problem's values. `runtime.evaluation.max_parallel_evaluations` is
+  applied through a per-run copy of the problem's budget policy and requires
+  `gateway-mediated-evaluator-v1` plus a development evaluator for values above
+  1 (failing closed otherwise).
+
 - Pin Dungeness `b578c04` (gateway-mediated evaluation) and openrsi-problems
   `90599d5` (stateless ECDSA `benchmark-sh` evaluator). The ECDSA `v1` release
   contract and problem-set digest are unchanged; the statement gains an

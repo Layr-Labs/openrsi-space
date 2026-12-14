@@ -171,6 +171,10 @@ def remote_command(args, state):
         print(json.dumps(result, indent=2))
         return
     if args.operation == "submit":
+        track_id = getattr(args, "track", None)
+        if track_id is not None:
+            from openrsi_space.client.evaluations import validate_track_id
+            validate_track_id(track_id)
         from openrsi_space.publication import publication_choices
         publication = publication_choices({
             "harness": True, "traces": False, "license": args.source_license}, require_public=True)
@@ -219,7 +223,9 @@ def remote_command(args, state):
         from openrsi_space.client.local_check import check_submission
         body = request_body(Path(args.package), client.base, evaluation_overrides=overrides,
                             execution=execution, publication=publication,
-                            problem_release=args.problem_release, check_pricing=False)
+                            problem_release=args.problem_release,
+                            **({"track_id": track_id} if track_id is not None else {}),
+                            check_pricing=False)
         local_check = check_submission(state, Path(args.package), body, client.base,
                                        local_run=args.local_run)
         print(f"Local Dungeness check: {local_check['status']}" +
@@ -233,6 +239,7 @@ def remote_command(args, state):
                 **({"evaluation_overrides": overrides} if overrides else {}),
                 **({"execution": execution} if execution else {}),
                 **({"problem_release": args.problem_release} if args.problem_release else {}),
+                **({"track_id": track_id} if track_id is not None else {}),
                 publication=publication, local_check=local_check,
                 **({'auto_publication': auto_publication} if auto_publication is not None else {}))
         finally:

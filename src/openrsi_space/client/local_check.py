@@ -14,8 +14,11 @@ from openrsi_space.contracts.local_evidence import validate_exchanges, TERMINAL_
 
 def request_identity(body):
     # Prices may be quoted later. Limits remain part of retry identity.
-    return digest({key: body[key] for key in
-                   ('source', 'evaluation', 'problem_set', 'publication', 'evidence_mode', 'judge', 'context')})
+    identity = {key: body[key] for key in
+                ('source', 'evaluation', 'problem_set', 'publication', 'evidence_mode', 'judge', 'context')}
+    if 'track_id' in body:
+        identity['track_id'] = body['track_id']
+    return digest(identity)
 
 
 def _models(models, *, runtime=False):
@@ -95,6 +98,8 @@ def check_recorded_calls(path, data, models):
 def _check_record_metadata(path, body):
     selected_path = str(path.expanduser().resolve())
     path, record, metadata = _record(path, with_metadata=True)
+    if record.get('type') == 'package-run' or (metadata is not None and metadata.get('local_evidence_eligible') is False):
+        raise ValueError('local package development runs are not eligible for platform-funded local evidence export')
     data = record['data']
     if record.get('labels', {}).get('evidence') != 'local-development' or data['status'] not in TERMINAL_STATUSES:
         raise ValueError('an ended local-development run is required')
