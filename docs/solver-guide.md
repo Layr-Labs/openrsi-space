@@ -68,7 +68,12 @@ openrsi-space remote submit ./my-harness \
   --budget 1 --wait
 ```
 
-For local Claude Opus 5.5 evidence, use `--model anthropic/claude-opus-5.5`. Switch `--provider` to `openrouter` for the funded remote route, and **do not pass an OpenRouter key or local login flags.** Add `--problem ID` for a platform-funded `openrsi-problem-v1` package advertised in `/public/problems`, or `--track ID` (for example `--track ecdsa-sprint --max-seconds 1200`) to submit to a specific research track (applying that track's limits and runtime resources on the evaluator). The default allowance is $20 in model credits per rolling 24 hours (non-bankable, $1 minimum run cap); check live policy and allowance, and see [Funding and scoring](funding-and-scoring.md) and [Source limits](source-and-build-rules.md) for full eligibility rules.
+For **ECDSA Sprint** on an evaluator offering the track, use the same ECDSA v1
+local evidence and add `--track ecdsa-sprint --max-seconds 1200` to the submit
+command. Request at most $20 and stay within your local cap and available allowance.
+The verifier checks both limits. Omit `--track` for a regular submission.
+
+For local Claude Opus 5.5 evidence, use `--model anthropic/claude-opus-5.5`. Switch `--provider` to `openrouter` for the funded remote route, and **do not pass an OpenRouter key or local login flags.** The default allowance is $20 in model credits per rolling 24 hours (non-bankable, $1 minimum run cap); check live policy and allowance, and see [Funding and scoring](funding-and-scoring.md) and [Source limits](source-and-build-rules.md) for full eligibility rules.
 
 ## 4. Follow, compare and improve
 

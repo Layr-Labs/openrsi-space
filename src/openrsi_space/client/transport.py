@@ -55,9 +55,6 @@ QUOTA_MESSAGES = {
 }
 ADMISSION_MESSAGES = {
     **QUOTA_MESSAGES,
-    "track_limit_exceeded": "Set --max-seconds and --budget within the track limits in /public/problems.",
-    "track_mismatch": "Choose a track bound to the selected problem package in /public/problems.",
-    "problem_set_mismatch": "Check /public/problems for the active contract. For packages, test with local run --problem-dir and submit with --problem.",
     "funding_unavailable": "Platform funding is disabled or unavailable; contact the operator.",
     "funding_paused": "Platform funding is paused for reconciliation; contact the operator.",
     "funding_model_not_allowed": "Choose a model from /public/funding-policy.",

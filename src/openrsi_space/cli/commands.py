@@ -171,10 +171,6 @@ def remote_command(args, state):
         print(json.dumps(result, indent=2))
         return
     if args.operation == "submit":
-        track_id = getattr(args, "track", None)
-        if track_id is not None:
-            from openrsi_space.client.evaluations import validate_track_id
-            validate_track_id(track_id)
         from openrsi_space.publication import publication_choices
         publication = publication_choices({
             "harness": True, "traces": False, "license": args.source_license}, require_public=True)
@@ -219,25 +215,13 @@ def remote_command(args, state):
                   'receipt and provided metadata using your local Yukon login. The server retains no Yukon '
                   'key while research runs. Reconnect with remote wait if you stop this command.',
                   file=sys.stderr, flush=True)
-        from openrsi_space.client.evaluations import request_body, funded_package
+        from openrsi_space.client.evaluations import request_body
         from openrsi_space.client.local_check import check_submission
-        selection = {}
-        if getattr(args, "problem", None) or (track_id and platform_access(config) and not args.problem_release):
-            if not platform_access(config) or auto_publication is not None:
-                raise OpenRSIError("--problem requires --platform-funded and does not support Yukon publication.")
-            if any(m["provider"] != "openrouter" for m in evaluation_models(config)):
-                raise OpenRSIError("Select OpenRouter for a platform-funded package.")
-            package_problem, tools_sha = funded_package(client.base, args.problem, track_id=track_id, evaluation=config)
-            selection["package_problem"] = package_problem
         body = request_body(Path(args.package), client.base, evaluation_overrides=overrides,
-                            **selection,
                             execution=execution, publication=publication,
-                            problem_release=args.problem_release,
-                            **({"track_id": track_id} if track_id is not None else {}),
-                            check_pricing=False)
+                            problem_release=args.problem_release, track_id=args.track, check_pricing=False)
         local_check = check_submission(state, Path(args.package), body, client.base,
-                                       local_run=args.local_run,
-                                       **({"tools_sha256": tools_sha} if selection else {}))
+                                       local_run=args.local_run)
         print(f"Local Dungeness check: {local_check['status']}" +
               (f" ({local_check['run_id']})" if 'run_id' in local_check else ""),
               file=sys.stderr, flush=True)
@@ -246,11 +230,10 @@ def remote_command(args, state):
         try:
             accepted = client.submit(Path(args.package), **(
                 {"model_token": model_token} if model_token is not None else {}),
-                **selection,
                 **({"evaluation_overrides": overrides} if overrides else {}),
                 **({"execution": execution} if execution else {}),
                 **({"problem_release": args.problem_release} if args.problem_release else {}),
-                **({"track_id": track_id} if track_id is not None else {}),
+                **({"track_id": args.track} if args.track is not None else {}),
                 publication=publication, local_check=local_check,
                 **({'auto_publication': auto_publication} if auto_publication is not None else {}))
         finally:
@@ -269,8 +252,6 @@ def remote_command(args, state):
         _, session, saved = record(client, identity)
         info = options(args, saved=saved)
         if info is not None:
-            if session["request"]["problem_set"][0].get("adapter") == "openrsi-problem-v1":
-                raise OpenRSIError("Package results cannot be published to Yukon from this client.")
             prepare(client, session['request'], info)
     from openrsi_space.client.yukon_publication import summary as publication_summary
     if args.operation == "status":
@@ -291,9 +272,6 @@ def remote_command(args, state):
                 f"Stopped waiting; the remote job continues. Resume with openrsi-space remote wait {identity} "
                 "using the same --state directory."
             ) from None
-        if artifact.get("package"):
-            print(json.dumps({"evaluation_id": identity, "status": "completed", **artifact}, indent=2))
-            return
         publication = publication_summary(client, identity)
         if artifact.get('valid') is not True:
             print(json.dumps({'evaluation_id': identity, 'status': 'completed', 'valid': False,
@@ -355,7 +333,7 @@ def dispatch(args):
                 from openrsi_space.client.catalog import PublicCatalog
                 current = PublicCatalog().current_problem()
                 print(json.dumps(current, indent=2))
-                if current["installed"] is False:
+                if not current["installed"]:
                     raise OpenRSIError("Update the OpenRSI checkout/package to match the active evaluator release before preparing or submitting a new run.")
             elif args.operation == "list":
                 if args.server:

@@ -110,14 +110,12 @@ class RunSetupAndReportingRegressions(unittest.TestCase):
         elif case == "local-only":
             funding["enabled"] = False
 
-        from openrsi_space.challenge.catalog import get_problem
         parser, _ = build_parser()
         extra = ["--local-only"] if case == "local-only" else []
-        replies = [json.dumps(funding), json.dumps({"problems": [get_problem("ecdsa.fail")]})]
         with (
             tempfile.TemporaryDirectory() as temporary,
             patch("openrsi_space.client.model_preflight.transport.endpoint", return_value="https://offline.invalid"),
-            patch("openrsi_space.client.model_preflight.transport.fetch", side_effect=replies) as fetch,
+            patch("openrsi_space.client.model_preflight.transport.fetch", return_value=json.dumps(funding)) as fetch,
             patch.object(local, "pricing_schedule", return_value=schedule),
             patch("openrsi_space.integrations.dungeness.managed_runtime.resolve") as resolve,
             patch.object(local, "prepare", return_value={}) as prepare,
@@ -142,12 +140,6 @@ class RunSetupAndReportingRegressions(unittest.TestCase):
             credentials.assert_not_called()
             if case in {"local-only", "missing-pricing", "unregistered"}:
                 fetch.assert_not_called()
-            elif rejection is None:
-                self.assertEqual(fetch.call_count, 2)
-                fetch.assert_any_call("https://offline.invalid/public/funding-policy", None,
-                                      limit=65536, timeout=10)
-                fetch.assert_called_with("https://offline.invalid/public/problems", None,
-                                         limit=2 * 1024 * 1024, timeout=10)
             else:
                 fetch.assert_called_once_with("https://offline.invalid/public/funding-policy", None,
                                               limit=65536, timeout=10)

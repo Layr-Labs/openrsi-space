@@ -95,10 +95,6 @@ class CurrentProblemTests(unittest.TestCase):
         advertised['problem_versions'][0]['release'] = 'v99'
         with patch.object(client, 'search', return_value=advertised):
             self.assertFalse(client.current_problem()['installed'])
-        advertised['problem_versions'][0].update(adapter='openrsi-problem-v1', source_sha256='a' * 64)
-        with patch.object(client, 'search', return_value=advertised):
-            self.assertIsNone(client.current_problem()['installed'])
-            self.assertIn('--problem-dir', client.current_problem()['instruction'])
         advertised['problem_versions'] = []
         with patch.object(client, 'search', return_value=advertised):
             with self.assertRaises(OpenRSIError):

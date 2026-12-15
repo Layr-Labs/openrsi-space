@@ -25,49 +25,12 @@ from .state import request_lock, private_json, export_private_json
 from . import transport
 
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
-TRACK_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
-
-def validate_track_id(track_id):
-    if not isinstance(track_id, str) or not TRACK_ID_RE.fullmatch(track_id):
-        raise OpenRSIError(
-            "Invalid track_id; expected 1-64 lowercase alphanumeric or hyphen characters starting with an alphanumeric."
-        )
-    return track_id
-
-
-def funded_package(base, problem_id, *, track_id=None, evaluation=None):
-    catalog = json.loads(transport.fetch(base + "/public/problems", ""))
-    funded = catalog.get("funded_packages", {})
-    contract = None
-    if track_id is not None:
-        tracks = [t for t in catalog.get("tracks", []) if t["id"] == track_id]
-        if len(tracks) != 1:
-            raise OpenRSIError("Choose a unique track from /public/problems.")
-        binding = tracks[0]["problem"]
-        contract = binding["contract_sha256"]
-        if problem_id is not None and problem_id != binding["id"]:
-            raise OpenRSIError("Track and selected problem differ.")
-        problem_id = binding["id"]
-        limits = tracks[0]["run_limits"]
-        if evaluation and (evaluation["limits"]["max_seconds"] > limits["max_seconds"]
-                           or evaluation["max_model_credits"] > limits["max_model_credits"]):
-            raise OpenRSIError(f"Track {track_id} permits --max-seconds {limits['max_seconds']} "
-                               f"and --budget {limits['max_model_credits']} at most.")
-    matches = [p for p in catalog["problems"] if p["id"] == problem_id
-               and (contract is None or (digest([p]) == contract and p["release"] == binding["release"]))
-               and p.get("adapter") == "openrsi-problem-v1" and digest([p]) in funded]
-    if len(matches) != 1:
-        raise OpenRSIError("Select a unique platform-funded package from /public/problems.")
-    problem = matches[0]
-    return problem, funded[digest([problem])]["tools_sha256"]
-
-
-def request_body(submission: Path, base: str, *, judge=None, context=None, package_problem=None,
+def request_body(submission: Path, base: str, *, judge=None, context=None,
                  evaluation_overrides=None, pricing=None, check_pricing=True, execution=None,
                  publication=None, problem_release=None, track_id=None) -> dict:
-    if track_id is not None:
-        validate_track_id(track_id)
+    if track_id is not None and (not isinstance(track_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", track_id)):
+        raise OpenRSIError("Invalid track ID. Use a lowercase identifier such as ecdsa-sprint.")
     from openrsi_space.publication import publication_choices
     publication = publication_choices(publication, require_public=True)
     config = evaluation_config(submission / "evaluation.json", evaluation_overrides,
@@ -83,12 +46,7 @@ def request_body(submission: Path, base: str, *, judge=None, context=None, packa
         raise OpenRSIError("Missing build recipe in harness source.")
     from .source_limits import measure, check, DEFAULT_EXPANDED_BYTES
     check(measure(snapshot, archive), DEFAULT_EXPANDED_BYTES, MAX_SOURCE_BYTES)
-    if package_problem is not None:
-        if problem_release or _environment("OPENRSI_LOCAL_ECDSA") == "1" or _environment("OPENRSI_LOCAL_TEST") == "1":
-            raise OpenRSIError("Select a remote package separately from a legacy release or local fixture.")
-        problem_set, mode, judge = [package_problem], "remote", package_problem["judge"]
-    else:
-        problem_set, mode = initial_problems(release=problem_release), "remote"
+    problem_set, mode = initial_problems(release=problem_release), "remote"
     if _environment("OPENRSI_LOCAL_ECDSA") == "1":
         if _environment("OPENRSI_LOCAL_TEST") == "1":
             raise OpenRSIError("Choose OPENRSI_LOCAL_ECDSA or OPENRSI_LOCAL_TEST, not both.")
@@ -102,16 +60,14 @@ def request_body(submission: Path, base: str, *, judge=None, context=None, packa
         if not fixture_path:
             raise OpenRSIError("Local-test mode requires OPENRSI_LOCAL_PROBLEM_SET.")
         problem_set, mode = read_json(Path(fixture_path)), "local-test"
-    body = {"protocol": PROTOCOL,
+    return {"protocol": PROTOCOL,
+            **({"track_id": track_id} if track_id is not None else {}),
             "source": {"digest": snapshot["version"], "archive_base64": base64.b64encode(archive).decode()},
             "evaluation": config, "problem_set": problem_set,
             "publication": publication,
             "pricing": pricing_schedule() if pricing is None else pricing,
             "evidence_mode": mode, "judge": judge if judge is not None else judge_input(None),
             "context": context if context is not None else {"kind": "yukon-solver"}}
-    if track_id is not None:
-        body["track_id"] = track_id
-    return body
 
 
 def source_snapshot(submission, execution=None):
@@ -140,13 +96,13 @@ class RemoteClient:
 
     def submit(self, submission: Path, *, judge=None, model_token=None, evaluation_overrides=None,
                execution=None, publication=None, problem_release=None, track_id=None,
-               local_check=None, auto_publication=None, package_problem=None, _quote_retry=False):
+               local_check=None, auto_publication=None, _quote_retry=False):
         if os.environ.get("GITHUB_ACTIONS") == "true":
             raise OpenRSIError("GitHub Actions must retrieve an existing result through openrsi-space yukon-run.")
         submission = submission.resolve()
         body = request_body(submission, self.base, judge=judge, evaluation_overrides=evaluation_overrides,
                             check_pricing=False, execution=execution, publication=publication,
-                            problem_release=problem_release, track_id=track_id, package_problem=package_problem)
+                            problem_release=problem_release, track_id=track_id)
         from openrsi_space.credentials import require_remote_models, decode_remote_access
         require_remote_models(evaluation_models(body['evaluation']))
         if local_check is not None:
@@ -238,9 +194,8 @@ class RemoteClient:
         if identity is None:
             return self.submit(submission, judge=judge, model_token=model_token,
                                evaluation_overrides=evaluation_overrides, execution=execution,
-                               publication=publication, problem_release=problem_release,
-                               track_id=track_id, local_check=local_check,
-                               auto_publication=auto_publication, package_problem=package_problem, _quote_retry=True)
+                               publication=publication, problem_release=problem_release, track_id=track_id,
+                               local_check=local_check, auto_publication=auto_publication, _quote_retry=True)
         return {"evaluation_id": identity, "request_id": request["request_id"],
                 "source_digest": body["source"]["digest"], "evidence_mode": body["evidence_mode"],
                 **({"publication": {"state": "pending", "benchmark_id": auto_publication['benchmark_id']}}
@@ -354,28 +309,7 @@ class RemoteClient:
                         # The remote response is untrusted terminal text.
                         raise OpenRSIError(f"Remote evaluation {result['status']}; reason: "
                                             f"{json.dumps(reason, ensure_ascii=True)}; retained details: {folder}")
-                    request = session["request"]
-                    if request.get("problem_set") and request["problem_set"][0].get("adapter") == "openrsi-problem-v1":
-                        # The hosted package score has no ECDSA metrics or Yukon receipt.
-                        observations = result.get("observations")
-                        if (not isinstance(observations, list) or len(observations) != 1
-                                or not isinstance(observations[0], dict)
-                                or not isinstance(observations[0].get("evaluation"), dict)
-                                or type(result.get("valid")) is not bool or not isinstance(result.get("reason"), str)):
-                            raise OpenRSIError("Remote evaluator omitted the package judgment.")
-                        observation = observations[0]
-                        problem = request["problem_set"][0]
-                        if (observation.get("problem_id") != problem["id"]
-                                or observation.get("source_sha256") != problem["source_sha256"]
-                                or observation.get("evaluator_image") != problem["evaluator_image"]):
-                            raise OpenRSIError("Package result does not match the assigned problem.")
-                        artifact = {"package": problem["id"], "valid": result["valid"],
-                                    "score": observation["evaluation"].get("score"), "metric": problem["metric"],
-                                    "reason": result["reason"]}
-                        private_json(folder / "judgment.json", artifact)
-                        self.clear_pending(session)
-                        return artifact
-                    artifact = judgment(result, request)
+                    artifact = judgment(result, session["request"])
                     private_json(folder / "judgment.json", artifact)
                     private_json(folder / "verification.json", verification_reference(result, session["request"]))
                     self.clear_pending(session)

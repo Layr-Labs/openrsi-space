@@ -97,7 +97,7 @@ openrsi-space local run HARNESS_DIR --problem-release TAG \
   --budget LOCAL_CAP --prepare-only
 ```
 
-Optional limit flags include `--max-seconds SECONDS` (default `10800`, 3 hours; for example `600` for a shorter readiness test), `--max-tokens N` or `--no-token-limit`, and `--track-file track.json` or `--runtime-file runtime.json` to test under a research track's runtime resources (see [research tracks](runtime-reference.md#research-tracks-and-runtime-resources)). For local `openrsi-problem-v1` package runs, pass `--problem-dir PATH` (with optional `--interactive-evaluation`, `--gateway-image`, `--evaluator-image`, `--openrsi-problems`, or `--offline`); package runs delegate to `dungeness run-package`, and completed live runs with settled model exchanges record `local_evidence_eligible: true` for matching funded packages advertised in `/public/problems` (offline or incomplete runs remain ineligible). **Ready when:** packaging and preparation succeed without reading credentials or calling models. Fix build/config errors here without modifying earlier run evidence.
+Optional limit flags include `--max-seconds SECONDS` (default `10800`, 3 hours; for example `600` for a shorter readiness test) and `--max-tokens N` or `--no-token-limit`. **Ready when:** packaging and preparation succeed without reading credentials or calling models. Fix build/config errors here without modifying earlier run evidence.
 
 ## 5. Start the authorized local test
 

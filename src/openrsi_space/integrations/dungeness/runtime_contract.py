@@ -7,11 +7,8 @@ from pathlib import Path
 from openrsi_space.common import OpenRSIError
 
 
-def missing_capabilities(root: Path, *required: str) -> list[str]:
-    """Return required capabilities absent from an operator-selected runtime.
-
-    An invalid declaration raises instead of reporting a capability as missing.
-    """
+def require_capabilities(root: Path, *required: str) -> None:
+    """Check an operator-selected pinned runtime, never a submitted harness."""
     path = root / "runtime-contract.json"
     try:
         raw = path.read_text()
@@ -40,12 +37,6 @@ def missing_capabilities(root: Path, *required: str) -> list[str]:
                 or len(set(capabilities)) != len(capabilities)):
             raise OpenRSIError("Invalid Dungeness runtime capabilities.")
         missing = sorted(set(required) - set(capabilities))
-    return missing
-
-
-def require_capabilities(root: Path, *required: str) -> None:
-    """Check an operator-selected pinned runtime, never a submitted harness."""
-    missing = missing_capabilities(root, *required)
     if missing:
         if "bounded-model-admission-v1" in missing:
             raise OpenRSIError(
