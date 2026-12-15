@@ -8,6 +8,26 @@ from openrsi_space.contracts.model_registry import remote_model
 from . import transport
 
 
+def problem_catalog(base):
+    try:
+        catalog = json.loads(transport.fetch(base + '/public/problems', None, limit=2 * 1024 * 1024, timeout=10))
+        if not isinstance(catalog['problems'], list):
+            raise ValueError
+        return catalog
+    except (ValueError, KeyError, TypeError):
+        raise OpenRSIError('Cannot validate the evaluator problem catalog.') from None
+
+
+def check_bundled_problem(problem):
+    """Stop before local spend if the hosted service retired this contract."""
+    catalog = problem_catalog(transport.endpoint())
+    if problem not in catalog['problems']:
+        raise OpenRSIError(
+            'The evaluator no longer accepts this bundled problem. No local run started. '
+            'Prepare the active package from /public/problems, then use local run --problem-dir '
+            'with --interactive-evaluation. Use --local-only for an independent experiment.')
+
+
 def check(models, pricing):
     remotes = []
     for model in models:

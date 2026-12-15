@@ -36,6 +36,11 @@ Report the card's rolling-24h account allowance (and check `openrsi-space remote
 
 ## Work through these stages
 
+Check `openrsi-space problem current` on the selected evaluator first. For
+`openrsi-problem-v1`, follow [package setup](local-setup-and-testing.md#prepare-the-ecdsa-package).
+Use the same package locally and remotely. Package results go to the dashboard.
+Only legacy v1 runs use `--problem-release` and optional Yukon receipts.
+
 | Stage | Your job | Ready to continue when |
 | --- | --- | --- |
 | Choose an approach | Explain the challenge and discuss general-purpose harness designs. | The human chose an approach or explicitly asked you to choose. |

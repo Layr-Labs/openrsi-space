@@ -14,8 +14,11 @@ from openrsi_space.contracts.local_evidence import validate_exchanges, TERMINAL_
 
 def request_identity(body):
     # Prices may be quoted later. Limits remain part of retry identity.
-    return digest({key: body[key] for key in
-                   ('source', 'evaluation', 'problem_set', 'publication', 'evidence_mode', 'judge', 'context')})
+    identity = {key: body[key] for key in
+                ('source', 'evaluation', 'problem_set', 'publication', 'evidence_mode', 'judge', 'context')}
+    if 'track_id' in body:
+        identity['track_id'] = body['track_id']
+    return digest(identity)
 
 
 def _models(models, *, runtime=False):
@@ -42,7 +45,10 @@ def _record(path, *, with_metadata=False):
         metadata = document
         # Prefer the adjacent artifact tree so moved run folders still work.
         adjacent = path.parent / 'dungeness/runs/projects/catalyst' / document['id'] / 'record.json'
-        path = (adjacent if adjacent.is_file() else Path(document['record_path'])).expanduser().resolve()
+        if document.get('runner') == 'dungeness-run-package':
+            path = (path.parent / 'output/record.json').expanduser().resolve()
+        else:
+            path = (adjacent if adjacent.is_file() else Path(document['record_path'])).expanduser().resolve()
         document = read_json(path)
     if metadata is not None and metadata.get('id') != document.get('data', {}).get('run_id'):
         raise ValueError('the local metadata identifies a different run')
@@ -92,9 +98,69 @@ def check_recorded_calls(path, data, models):
     return _check_calls(data, recorded_events(path, data['run_id']), models)
 
 
-def _check_record_metadata(path, body):
+def package_record(path, record, metadata, body, tools_sha256):
+    problems = body.get('problem_set', [])
+    if (not metadata or metadata.get('runner') != 'dungeness-run-package'
+            or metadata.get('evidence') != 'local-development'
+            or metadata.get('local_evidence_eligible') is not True
+            or len(problems) != 1 or problems[0].get('adapter') != 'openrsi-problem-v1'):
+        raise ValueError('local package development runs are not eligible without a live matching package run.json')
+    data, problem = record['data'], problems[0]
+    spec = read_json(path.parent.parent / 'spec.json')
+    if (record.get('id') != data['run_id'] or spec['run_id'] != data['run_id']
+            or data['status'] not in TERMINAL_STATUSES or spec['model_access']['mode'] != 'live'):
+        raise ValueError('a finished live package run is required')
+    if metadata['harness']['version'] != body['source']['digest']:
+        raise ValueError('the harness source changed')
+    identity = data['problem']
+    if (any(identity[k] != problem[k] for k in ('id', 'release', 'source_sha256'))
+            or identity['tools_sha256'] != tools_sha256
+            or any(identity[k] != spec['package'][k] for k in ('source_sha256', 'tools_sha256'))):
+        raise ValueError('the local problem release, source or package tools differ from the evaluator')
+    models = evaluation_models(metadata['evaluation'])
+    access = spec['model_access']
+    if (access['allowed_models'] != [[m['provider'], m['name']] for m in models]
+            or access['primary_model'] != {**models[0], 'reasoning_effort': models[0].get('reasoning_effort') or 'none'}):
+        raise ValueError('the recorded package model configuration differs from the launch settings')
+    cap = spec['limits']['max_model_credits']
+    if cap != metadata['evaluation']['max_model_credits']:
+        raise ValueError('the recorded package budget differs from the launch settings')
+    return models, cap
+
+
+def _build_check(path, data, metadata, body, models, cap, selected_path, **extra):
+    if _models(models) != _models(evaluation_models(body['evaluation'])):
+        raise ValueError('the model or reasoning settings differ, or the provider pair has no supported equivalence')
+    try:
+        local_cap = credit_limit(cap)
+    except OpenRSIError:
+        raise ValueError('the local record lacks a valid positive finite budget cap; '
+                         'select an original Dungeness record containing its recorded cap') from None
+    if local_cap < credit_limit(body['evaluation']['max_model_credits']):
+        raise ValueError(f'the recorded local budget cap (${local_cap}) is below the requested '
+                         f"remote budget (${body['evaluation']['max_model_credits']}); lower the remote "
+                         'budget or select a matching local run with a sufficient cap; '
+                         'actual local spending may be lower')
+    # Preserve failure/cancellation even when an outer wrapper and trial differ.
+    statuses = {data['status'], metadata.get('status') if metadata else None}
+    run_status = next(status for status in ('failed', 'cancelled', 'completed') if status in statuses)
+    return {'status': 'passed', 'run_id': data.get('run_id'), 'record_path': str(path),
+            'models': models, 'local_budget_cap_usd': cap, **extra,
+            'local_run_path': selected_path, 'local_run_status': run_status}
+
+
+def _check_record_metadata(path, body, *, tools_sha256=None):
     selected_path = str(path.expanduser().resolve())
     path, record, metadata = _record(path, with_metadata=True)
+    if record.get('type') == 'package-run':
+        models, cap = package_record(path, record, metadata, body, tools_sha256)
+        check = _build_check(path, record['data'], metadata, body, models, cap, selected_path,
+                             runtime_revision=metadata['dungeness_commit'] or 'unknown', tools_sha256=tools_sha256)
+        return path, record, check
+    if metadata is not None and metadata.get('local_evidence_eligible') is False:
+        raise ValueError('local package development runs are not eligible for platform-funded local evidence export')
+    if tools_sha256 is not None:
+        raise ValueError('select the matching package run.json produced with --problem-dir')
     data = record['data']
     if record.get('labels', {}).get('evidence') != 'local-development' or data['status'] not in TERMINAL_STATUSES:
         raise ValueError('an ended local-development run is required')
@@ -120,33 +186,15 @@ def _check_record_metadata(path, body):
     elif problem_digest != digest(body['problem_set']):
         raise ValueError('the assigned problem changed')
     models = agent.get('model_access', {}).get('models') or [data['model']]
-    if _models(models, runtime=True) != _models(evaluation_models(body['evaluation'])):
-        raise ValueError('the model or reasoning settings differ, or the provider pair has no supported equivalence')
     # Use the effective configuration retained by Dungeness, never the new
     # remote request or the current (possibly edited) harness evaluation.json.
     cap = data['configuration'].get('resolved', {}).get('limits', {}).get('max_usd')
-    try:
-        local_cap = credit_limit(cap)
-    except OpenRSIError:
-        raise ValueError('the local record lacks a valid positive finite budget cap; '
-                         'select an original Dungeness record containing its recorded cap') from None
-    if local_cap < credit_limit(body['evaluation']['max_model_credits']):
-        raise ValueError(f'the recorded local budget cap (${local_cap}) is below the requested '
-                         f"remote budget (${body['evaluation']['max_model_credits']}); lower the remote "
-                         'budget or select a matching local run with a sufficient cap; '
-                         'actual local spending may be lower')
-    models = record_models(models)
-    # Preserve failure/cancellation even when an outer wrapper and trial differ.
-    statuses = {data['status'], metadata.get('status') if metadata else None}
-    run_status = next(status for status in ('failed', 'cancelled', 'completed') if status in statuses)
-    check = {'status': 'passed', 'run_id': data.get('run_id'), 'record_path': str(path),
-             'models': models, 'local_budget_cap_usd': cap,
-             'local_run_path': selected_path, 'local_run_status': run_status}
+    check = _build_check(path, data, metadata, body, record_models(models), cap, selected_path)
     return path, record, check
 
 
-def validate_record(path, body):
-    record_path, record, check = _check_record_metadata(path, body)
+def validate_record(path, body, *, tools_sha256=None):
+    record_path, record, check = _check_record_metadata(path, body, tools_sha256=tools_sha256)
     check_recorded_calls(record_path, record['data'], check['models'])
     return check
 
@@ -169,7 +217,7 @@ def pending_request(state, body, base):
     return None
 
 
-def check_submission(state, package, body, base, *, local_run=None):
+def check_submission(state, package, body, base, *, local_run=None, tools_sha256=None):
     identity = request_identity(body)
     decision = {'request_identity': identity}
     # Existing operation keys must remain usable even if local logs were moved
@@ -187,7 +235,7 @@ def check_submission(state, package, body, base, *, local_run=None):
     reason = 'no matching ended local run with complete evidence was found'
     for path in paths:
         try:
-            return {**decision, **validate_record(path, body)}
+            return {**decision, **validate_record(path, body, tools_sha256=tools_sha256)}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OpenRSIError) as error:
             if local_run is not None:
                 reason = str(error) if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError) else 'the selected local record is missing or incomplete'

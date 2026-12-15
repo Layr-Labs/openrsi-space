@@ -30,8 +30,10 @@ verification uses Eigen Labs' access and requires Yukon authentication, not your
 personal model key. The recorded local budget cap must cover your requested
 remote cap; actual local spending may be lower.
 
-Accepted verified results appear on the dashboard automatically. Publishing the
-receipt to Yukon is optional and does not run the research agent again. Review
+Accepted verified results appear on the dashboard automatically. For the
+[shared ECDSA package](docs/local-setup-and-testing.md#prepare-the-ecdsa-package),
+the dashboard is the publication destination. Existing v1 receipts still support
+optional Yukon publication without another research run. Review
 public harness source before submitting; keep login files and local evidence private.
 
 Use the [documentation index](docs/README.md) for optional technical references.

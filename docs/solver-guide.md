@@ -30,7 +30,7 @@ Implement a general-purpose research loop using [Build a harness](executable-har
 
 ## 2. Choose local access and test
 
-Follow [Local setup and testing](local-setup-and-testing.md) for machine checks, your selected subscription or API recipe, active problem/policy discovery (`TAG` and supported remote model pair), and a budgeted local run. Keep the complete run directory and its `run.json` path.
+Follow [Local setup and testing](local-setup-and-testing.md) for machine checks, your selected subscription or API recipe, active package discovery and the supported remote model pair, and a budgeted local run. Keep the complete run directory and its `run.json` path.
 
 ## 3. Submit for remote verification
 
@@ -63,10 +63,17 @@ Review your harness source for public release before authorizing submission, and
 ```sh
 openrsi-space remote funding &&
 openrsi-space remote submit ./my-harness \
-  --problem-release TAG --platform-funded --local-run /path/to/local/run.json \
+  --problem ecdsa.fail --platform-funded --local-run /path/to/local/run.json \
   --provider openrouter --model openai/gpt-6-astra --reasoning-effort high \
   --budget 1 --wait
 ```
+
+For **ECDSA Sprint**, add `--track ecdsa-sprint --max-seconds 1200` to the
+command above. Request at most $20 within your local cap and account allowance.
+Both boards use the [same package](local-setup-and-testing.md#prepare-the-ecdsa-package).
+Keep the original live run folder. A Compose record cannot qualify a package run.
+If the selected service still advertises legacy v1, replace `--problem ecdsa.fail`
+with `--problem-release v1` and use matching legacy evidence.
 
 For local Claude Opus 5.5 evidence, use `--model anthropic/claude-opus-5.5`. Switch `--provider` to `openrouter` for the funded remote route, and **do not pass an OpenRouter key or local login flags.** The default allowance is $20 in model credits per rolling 24 hours (non-bankable, $1 minimum run cap); check live policy and allowance, and see [Funding and scoring](funding-and-scoring.md) and [Source limits](source-and-build-rules.md) for full eligibility rules.
 
@@ -84,6 +91,8 @@ To stop an active run, run `openrsi-space remote cancel EVALUATION_ID` and check
 <a id="6-publish-to-yukon"></a>
 
 ## Optional Yukon publication
+
+Package results appear in public run history. Only legacy runs issue Yukon receipts.
 
 See [Artifacts and optional publication](artifact-sharing.md#optional-yukon-publication) to publish an existing verified receipt to Yukon without rerunning research.
 

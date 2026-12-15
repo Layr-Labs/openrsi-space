@@ -46,6 +46,10 @@ class PublicCatalog:
         if not isinstance(version, str) or not SHA.fullmatch(version) or not isinstance(versions, list):
             raise OpenRSIError("Evaluator did not advertise its active problem version.")
         matches = [p for p in versions if isinstance(p, dict) and p.get("version") == version]
+        if len(matches) == 1 and matches[0].get("adapter") == "openrsi-problem-v1":
+            return {"evaluator": self.base, "problem": matches[0], "installed": None,
+                    "instruction": "Prepare this exact package and test with local run --problem-dir "
+                                   "before submitting with remote submit --problem."}
         if len(matches) != 1 or matches[0].get("id") != "ecdsa.fail":
             raise OpenRSIError("Evaluator returned an invalid active problem binding.")
         release = matches[0].get("release")

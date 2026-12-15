@@ -1,10 +1,11 @@
 # Client and runtime compatibility
 
 Before starting a new run, run `openrsi-space problem current` to check the evaluator's
-active release and exact problem-manifest digest. Use the discovered `--problem-release`
-for both local and remote runs (a release tag alone does not prove an exact digest
-match); if `installed` is `false`, explain the mismatch and ask before updating the
-client.
+active release and exact contract digest. For `openrsi-problem-v1`, follow
+[package setup](local-setup-and-testing.md#prepare-the-ecdsa-package) and use
+`--problem-dir` locally and `--problem` remotely. Only legacy runs use
+`--problem-release`. If `installed` is `false`, check the bundled release before
+asking to update the client.
 
 Existing runs, local evidence, pending requests, and receipts keep their original
 identities permanently. Never edit saved artifacts to match a newer release, replace the
@@ -46,7 +47,12 @@ uv tool install --force --refresh "git+https://github.com/Layr-Labs/openrsi-spac
 Record the new revision, rerun `--prepare-only` checks, and use the client's tested
 Dungeness pin rather than tracking Dungeness `main` independently.
 
-The current default is `b578c04e9a32cbd717815730fa8eafb2a1f51e5f`.
+The current default is `618bd2c4079aa475439df790ef33cdeebe7176f0`.
+It builds on `7954e5adbd8d9b4e42243338db5fdd86c7e6f3bf` (`package-runner-v1` and
+`package-interactive-eval-v1` via `dungeness run-package` for local
+`openrsi-problem-v1` package runs) and `b578c04e9a32cbd717815730fa8eafb2a1f51e5f`
+(gateway-mediated evaluation), adding package-runtime proxy isolation and HTTP `499`
+reporting for cancelled interactive evaluations on harness exit.
 It routes `evaluate` through the gateway (`/evaluator/status` and `/evaluator/score`)
 under `gateway-mediated-evaluator-v1`: the gateway owns the submission cap, dedicated
 evaluation queue (separate from model-request slots), ordered `evaluation.completed`

@@ -209,3 +209,36 @@ envelope:
   `submissions_remaining`, and optional `note`, `detail`, or `screening_findings`. A
   sidecar HTTP `400` refunds the submission slot; `502` and `504` consume the slot and
   record `error` or `timeout`.
+
+## Research tracks and runtime resources
+
+A problem or research track may declare an optional `runtime` object with:
+
+- `workspace`: `cpus` (`1..1024`), `memory_mib` (`64..1048576`), `storage_mib`
+  (`256..1048576`), mapped onto the Dungeness task's `resources.agent` (`cpus`,
+  `memory_mb`, `storage_mb`).
+- `evaluation`: `max_parallel_evaluations` (`1..64`) and
+  `max_parallel_model_requests` (`1..64`, mapped onto
+  `model_access.max_parallel_requests`).
+- `vm_tier`: `standard`, `large`, `compute-large`, or `memory-large` (used by
+  the hosted verifier for worker placement).
+
+Omitted fields inherit the problem's own values. Locally, pass
+`--track-file track.json` or `--runtime-file runtime.json` to `openrsi-space
+local run`; remotely, pass `--track ID` to `openrsi-space remote submit`.
+
+`runtime.evaluation.max_parallel_evaluations` takes effect by writing a per-run
+copy of the problem's budget policy (`budget-policy.yaml`) beside the generated
+task with `evaluation.max_parallel` set and pointing `task.policies.budget` at
+it (never modifying the problem's policy file). Values above `1` require a
+Dungeness runtime declaring `gateway-mediated-evaluator-v1` and a problem with a
+development evaluator; preparation fails closed otherwise.
+
+For local `openrsi-problem-v1` package runs, `openrsi-space local run
+HARNESS_DIR --problem-dir PATH` delegates directly to `dungeness run-package`
+(requiring `package-runner-v1`, plus `package-interactive-eval-v1` when
+`--interactive-evaluation` is set), supports `--gateway-image`,
+`--evaluator-image`, `--openrsi-problems`, and `--offline`, and records
+`evidence: "local-development"` (`local_evidence_eligible: true` only when a
+live run completes with settled model exchanges matching a funded package in
+`/public/problems`; offline or incomplete runs remain `false`).

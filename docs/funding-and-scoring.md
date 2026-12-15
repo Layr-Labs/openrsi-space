@@ -20,6 +20,20 @@ Every new funded submission requires ended local Dungeness evidence (`--local-ru
 
 Local evidence establishes configuration and mechanics consistency, not cryptographic execution attestation. The exported bundle projects model exchanges, accounting and `evaluation.completed` events separately from the public source ZIP (excluding login files and arbitrary filesystem archives), is scanned for secrets and reviewed privately by a third-party LLM; check for personal information before uploading.
 
+### Funded problem packages
+
+When the evaluator advertises an `openrsi-problem-v1` package under `funded_packages` (and optional `tracks`) in `/public/problems`, test locally with `openrsi-space local run HARNESS --problem-dir PATH` using live model access (adding `--interactive-evaluation` when advertised and matching the evaluator's exact `source_sha256` and `tools_sha256`; for pinned recipes, build from `openrsi-problems` commit `29a789c1456ffc34c14c153fb8905e8b0da6d360` and verify `SHA256SUMS`). Keep the run folder intact. Completed live runs with settled exchanges set `local_evidence_eligible: true`; offline checks and incomplete runs remain ineligible.
+
+Submit the unchanged harness with the matching local `run.json` (switching to `openrouter` for platform-funded inference):
+
+```sh
+openrsi-space remote submit HARNESS --problem PROBLEM_ID \
+  --platform-funded --local-run PATH/TO/run.json --budget 3 \
+  --provider openrouter --model openai/gpt-6-astra --reasoning-effort high --wait
+```
+
+To submit to a funded package track (for example Sprint), pass `--track ecdsa-sprint --max-seconds 1200` within the track's advertised `run_limits`. Package runs appear in public run history and do not issue Yukon receipts (optional Yukon publication applies to legacy ECDSA receipts only).
+
 ## Allowance and reservations
 
 `remote funding-policy` requires no login; authenticated `openrsi-space remote funding` reports your rolling 24-hour allowance (`usd_equivalent`, 1,000,000 microcredits per USD), active holds, settled spend, remaining balance and next charge expiry (including account overrides) without starting inference.
