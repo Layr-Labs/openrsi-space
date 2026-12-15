@@ -157,10 +157,12 @@ def build_parser():
     remote_limits.add_argument('package', nargs='?', type=Path, help='Optional harness directory to measure without uploading.')
     remote_submit = remote_sub.add_parser("submit", help="Upload harness source and queue one evaluation.")
     remote_submit.add_argument("package", help="Path to your harness source directory.")
+    remote_submit.add_argument("--problem", metavar="ID",
+                               help="Select a platform-funded package from the evaluator catalog.")
     remote_submit.add_argument("--problem-release", choices=list(PROBLEM_RELEASES),
                                help="Must match the evaluator's assigned release; default: v1.")
     remote_submit.add_argument("--track", metavar="ID",
-                               help="Optional research track ID; applies track limits and runtime resources on the evaluator.")
+                               help="Select the track's exact package and limits, e.g. --track ecdsa-sprint --max-seconds 1200.")
     publication_options(remote_submit)
     publication_command = remote_sub.add_parser('publication', help='Inspect Yukon publication without starting research.')
     publication_command.add_argument('id', help='Evaluation UUID; use the original --state directory.')

@@ -2,12 +2,20 @@
 
 ## Unreleased
 
-- Pin Dungeness `7954e5a` (`package-runner-v1` and `package-interactive-eval-v1`)
-  and route `openrsi-space local run --problem-dir` through `dungeness
-  run-package` (with opt-in `--interactive-evaluation`, `--gateway-image`,
-  `--evaluator-image`, `--openrsi-problems`, and `--offline`). Local package
-  runs record `evidence: "local-development"` with `local_evidence_eligible:
-  false` and are rejected by platform-funded local evidence export.
+- Pin Dungeness `618bd2c` (`package-runner-v1`, `package-interactive-eval-v1`,
+  package-runtime Docker proxy isolation, and HTTP 499 cancellation reporting on
+  harness exit) and route `openrsi-space local run --problem-dir` through
+  `dungeness run-package` (with opt-in `--interactive-evaluation`,
+  `--gateway-image`, `--evaluator-image`, `--openrsi-problems`, and `--offline`).
+- Funded package workflow: completed live local package runs with settled model
+  exchanges record `local_evidence_eligible: true` and qualify for platform-funded
+  package submissions (`openrsi-space remote submit --problem ID --platform-funded`
+  or `--track ID --platform-funded`) against matching `funded_packages` and
+  `tracks` entries in `/public/problems` (offline or incomplete package runs stay
+  ineligible; package runs do not issue Yukon receipts). `local run` preflight
+  also checks `/public/problems` before local spending when a bundled contract is
+  retired, and `openrsi-problems` `29a789c` provides the pinned reproducible
+  package build recipe.
 - Research tracks and runtime resources: `remote submit --track ID` sends an
   optional `track_id`, and `local run --track-file`/`--runtime-file` apply a
   track's runtime block locally. Problem and track `runtime` blocks map onto the

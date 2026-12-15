@@ -94,14 +94,14 @@ def _read_and_validate_once(record_path, data, models):
     return events, export_size
 
 
-def bundle(path, body):
-    record_path, record, check = _check_record_metadata(Path(path), body)
+def bundle(path, body, *, tools_sha256=None):
+    record_path, record, check = _check_record_metadata(Path(path), body, tools_sha256=tools_sha256)
     data = record['data']
     _check_usage(data)
     events, size = _read_and_validate_once(record_path, data, check['models'])
     document = {'protocol':EVIDENCE_PROTOCOL, 'source_digest':body['source']['digest'],
                 'problem_digest':digest(body['problem_set']), 'models':check['models'],
-                'run_id':check['run_id'], 'runtime_revision':record['data']['configuration']['repository'].get('commit') or 'unknown',
+                'run_id':check['run_id'], 'runtime_revision':check.get('runtime_revision') or record['data']['configuration']['repository'].get('commit') or 'unknown',
                 'status':check['local_run_status'], 'events':[], 'local_budget_cap_usd':check['local_budget_cap_usd']}
     # The empty array already accounts for the brackets. Add its items and commas.
     if len(canonical(document)) + size + len(events) - 1 > MAX_BYTES:
@@ -127,7 +127,9 @@ def attach(client, body, local_check):
         raise OpenRSIError('The saved request has no local evidence. Supply --local-run PATH; no new run was submitted.')
     from . import transport
     print('Preparing local-run evidence; no remote inference has started.',file=sys.stderr,flush=True)
-    document = bundle(local_check.get('local_run_path') or local_check['record_path'], body)
+    tools_sha256 = local_check.get('tools_sha256')
+    document = bundle(local_check.get('local_run_path') or local_check['record_path'], body,
+                      **({'tools_sha256': tools_sha256} if tools_sha256 is not None else {}))
     raw_document = canonical(document)
     size = len(raw_document)
     expected = hashlib.sha256(raw_document).hexdigest()

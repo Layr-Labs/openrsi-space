@@ -234,9 +234,11 @@ it (never modifying the problem's policy file). Values above `1` require a
 Dungeness runtime declaring `gateway-mediated-evaluator-v1` and a problem with a
 development evaluator; preparation fails closed otherwise.
 
-For local `openrsi-problem-v1` package development, `openrsi-space local run
+For local `openrsi-problem-v1` package runs, `openrsi-space local run
 HARNESS_DIR --problem-dir PATH` delegates directly to `dungeness run-package`
 (requiring `package-runner-v1`, plus `package-interactive-eval-v1` when
 `--interactive-evaluation` is set), supports `--gateway-image`,
 `--evaluator-image`, `--openrsi-problems`, and `--offline`, and records
-`evidence: "local-development"` with `local_evidence_eligible: false`.
+`evidence: "local-development"` (`local_evidence_eligible: true` only when a
+live run completes with settled model exchanges matching a funded package in
+`/public/problems`; offline or incomplete runs remain `false`).

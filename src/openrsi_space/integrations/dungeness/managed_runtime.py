@@ -15,7 +15,7 @@ REPOSITORY = 'https://github.com/Layr-Labs/dungeness.git'
 # Release pin, shared by all supported problems. Update only after compatibility tests.
 # Always pin public source, never a deployment-local snapshot that solvers
 # cannot fetch from REPOSITORY.
-REVISION = '7954e5adbd8d9b4e42243338db5fdd86c7e6f3bf'
+REVISION = '618bd2c4079aa475439df790ef33cdeebe7176f0'
 
 
 def _git(root, *args):

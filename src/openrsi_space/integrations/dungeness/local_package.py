@@ -632,6 +632,14 @@ def run_cli(args, state: Path) -> int:
                 metadata.update(status="cancelled", exit_code=code)
 
             outputs = read_package_outputs(output_dir)
+            if not offline and outputs["record_status"] == "completed":
+                from openrsi_space.client.local_check import check_recorded_calls
+                try:
+                    check_recorded_calls(output_dir / "record.json", outputs["record"]["data"], models)
+                except (OSError, ValueError, KeyError, TypeError, OpenRSIError):
+                    pass  # Keep the run and its diagnostics even when exchanges are incomplete.
+                else:
+                    metadata["local_evidence_eligible"] = True
             metadata.update(
                 finished_at=now(), final_verification=outputs["final_verification"],
                 candidate_evaluations=outputs["candidate_evaluations"],

@@ -445,9 +445,10 @@ def run(args, state):
         runtime_file=getattr(args, 'runtime_file', None),
     )
     if not getattr(args, 'local_only', False):
-        from openrsi_space.client.model_preflight import check
+        from openrsi_space.client.model_preflight import check, check_bundled_problem
         prices = read_json(Path(args.pricing)) if args.pricing else pricing_schedule()
         remote_models = check(evaluation_models(evaluation), prices)
+        check_bundled_problem(selected)
         print('Remote model pairing checked: ' + ', '.join(m['name'] for m in remote_models) +
               '. Source, problem, reasoning, evidence and allowance checks still apply at submission.',
               file=sys.stderr, flush=True)

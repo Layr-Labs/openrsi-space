@@ -66,9 +66,21 @@ class LocalRunTests(unittest.TestCase):
         patch('openrsi_space.remote.RemoteClient', side_effect=AssertionError('Hosted API must not be used')).start()
         from openrsi_space.compatibility import FUNDING_PROTOCOL
         from openrsi_space.contracts.model_equivalence import public_policy
-        patch('openrsi_space.client.model_preflight.transport.fetch', return_value=json.dumps({
+        self.fetch = patch('openrsi_space.client.model_preflight.transport.fetch', side_effect=lambda url, *a, **kw:
+            json.dumps({'problems': [get_problem('ecdsa.fail')]} if url.endswith('/public/problems') else {
             'protocol': FUNDING_PROTOCOL, 'enabled': True, 'providers': ['openrouter'],
             'model_selection': 'solver', 'local_evidence_models': public_policy()}).encode()).start()
+
+    def test_retired_bundle_stops_before_credentials_and_build(self):
+        policy = self.fetch.side_effect
+        self.fetch.side_effect = lambda url, *a, **kw: (
+            json.dumps({'problems': [{'id': 'ecdsa.fail', 'adapter': 'openrsi-problem-v1'}]})
+            if url.endswith('/public/problems') else policy(url))
+        with patch('openrsi_space.local.credential_input') as credentials:
+            self.assertEqual(self.cli(), 1)
+            self.assertIn('--problem-dir', self.err.getvalue())
+            credentials.assert_not_called()
+            self.build.assert_not_called()
 
     def fake_build(self, state, path):
         snapshot, _ = snapshot_directory(path, exclude=SOURCE_EXCLUDES)
