@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import fcntl
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ REPOSITORY = 'https://github.com/Layr-Labs/dungeness.git'
 # Release pin, shared by all supported problems. Update only after compatibility tests.
 # Always pin public source, never a deployment-local snapshot that solvers
 # cannot fetch from REPOSITORY.
-REVISION = 'b578c04e9a32cbd717815730fa8eafb2a1f51e5f'
+REVISION = '618bd2c4079aa475439df790ef33cdeebe7176f0'
 
 
 def _git(root, *args):
@@ -40,6 +41,30 @@ def _validate(root):
         raise OpenRSIError(f'Managed Dungeness cache is incomplete or modified: {root}. '
                            'Move that cache directory aside and retry, or use --dungeness PATH. '
                            'No older runtime was selected.')
+
+
+def checkout_revision(root):
+    """Return the commit of a clean checkout at root when Git can verify it."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(GIT_TERMINAL_PROMPT='0', GIT_ALLOW_PROTOCOL='')
+    git = ['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', str(root)]
+    options = dict(stderr=subprocess.DEVNULL, text=True, errors='surrogateescape', timeout=15, env=env)
+    try:
+        top = subprocess.check_output([*git, 'rev-parse', '--show-toplevel'], **options).removesuffix('\n')
+        if not os.path.samefile(top, root):
+            return None
+        if subprocess.check_output(
+            [*git, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'], **options
+        ):
+            return None
+        revision = subprocess.check_output([*git, 'rev-parse', 'HEAD'], **options).removesuffix('\n')
+        return revision if re.fullmatch(r'[0-9a-f]{40}', revision) else None
+    except subprocess.TimeoutExpired:
+        print("Could not read the gateway checkout's version in time. Its revision will be unrecorded.",
+              file=sys.stderr, flush=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return None
 
 
 @contextmanager

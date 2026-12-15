@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Pin Dungeness `618bd2c` (`package-runner-v1`, `package-interactive-eval-v1`,
+  package-runtime Docker proxy isolation, and HTTP 499 cancellation reporting on
+  harness exit) and route `openrsi-space local run --problem-dir` through
+  `dungeness run-package` (with opt-in `--interactive-evaluation`,
+  `--gateway-image`, `--evaluator-image`, `--openrsi-problems`, and `--offline`).
+- Funded package workflow: completed live local package runs with settled model
+  exchanges record `local_evidence_eligible: true` and qualify for platform-funded
+  package submissions (`openrsi-space remote submit --problem ID --platform-funded`
+  or `--track ID --platform-funded`) against matching `funded_packages` and
+  `tracks` entries in `/public/problems` (offline or incomplete package runs stay
+  ineligible; package runs do not issue Yukon receipts). `local run` preflight
+  also checks `/public/problems` before local spending when a bundled contract is
+  retired, and `openrsi-problems` `29a789c` provides the pinned reproducible
+  package build recipe.
+- Research tracks and runtime resources: `remote submit --track ID` sends an
+  optional `track_id`, and `local run --track-file`/`--runtime-file` apply a
+  track's runtime block locally. Problem and track `runtime` blocks map onto the
+  Dungeness task and run spec (`max_parallel_model_requests`); omitted fields
+  keep the problem's values. `runtime.evaluation.max_parallel_evaluations` is
+  applied through a per-run copy of the problem's budget policy and requires
+  `gateway-mediated-evaluator-v1` plus a development evaluator for values above
+  1 (failing closed otherwise).
+
 - Pin Dungeness `b578c04` (gateway-mediated evaluation) and openrsi-problems
   `90599d5` (stateless ECDSA `benchmark-sh` evaluator). The ECDSA `v1` release
   contract and problem-set digest are unchanged; the statement gains an

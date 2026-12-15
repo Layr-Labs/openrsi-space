@@ -47,6 +47,33 @@ openrsi-space remote funding-policy
 
 Continue once discovery succeeds and funding policy advertises your model pair. `local run` repeats the public model-pair and reference-pricing preflight without sending credentials; pass `--local-only` only for independent local experiments (it skips preflight, not accounting or later remote admission checks). Record the installed Git commit (not just `--version`), problem tag/digest and model/reasoning. Use the installed CLI rather than an old checkout's `uv run`; it fetches its pinned Dungeness runtime during preparation (override only when needed with a clean `--dungeness PATH` checkout). Discovery failures never justify asking for a Yukon key or discarding existing records.
 
+### Prepare the ECDSA package
+
+If `problem current` reports `openrsi-problem-v1` and `package-dev-v1`, use this
+same archive for ECDSA Fail and Sprint. Run once outside the harness. The recipe
+fetches pinned sources. Docker needs Linux amd64 support and build-time access
+to locked Rust dependencies. A generic `problem sync` checkout alone is insufficient.
+
+```sh
+(
+  set -eu
+  mkdir ecdsa-package
+  cd ecdsa-package
+  git init -q recipe
+  git -C recipe fetch --depth=1 https://github.com/Layr-Labs/openrsi-problems.git 29a789c1456ffc34c14c153fb8905e8b0da6d360
+  git -C recipe checkout -q --detach FETCH_HEAD
+  pkg=recipe/packages/ecdsa.fail/package-dev-v1
+  uv run --project recipe --locked python -B "$pkg/build.py" ecdsa-package-dev-v1.tar
+  shasum -a 256 -c "$pkg/SHA256SUMS"
+  tar -xf ecdsa-package-dev-v1.tar
+  docker build --platform linux/amd64 -t openrsi-ecdsa:package-dev-v1 ecdsa.fail
+)
+```
+
+Keep the extracted source and tools together. Never place the reference
+implementation in the harness. If the server advertises another contract,
+stop and check the matching release before spending.
+
 ## 3. Prepare only the selected local access route
 
 Start with an existing subscription; do not switch to a separately billed API without the solver's authorization.
@@ -92,12 +119,19 @@ Follow [Build a harness](executable-harness.md): inspect `harness.json` and `Doc
 
 ```sh
 openrsi-space remote limits HARNESS_DIR
-openrsi-space local run HARNESS_DIR --problem-release TAG \
+openrsi-space local run HARNESS_DIR --problem-dir ./ecdsa-package/ecdsa.fail \
+  --evaluator-image openrsi-ecdsa:package-dev-v1 --interactive-evaluation \
+  --max-seconds 1200 \
   --provider LOCAL_PROVIDER --model LOCAL_MODEL --reasoning-effort EFFORT \
   --budget LOCAL_CAP --prepare-only
 ```
 
-Optional limit flags include `--max-seconds SECONDS` (default `10800`, 3 hours; for example `600` for a shorter readiness test) and `--max-tokens N` or `--no-token-limit`. **Ready when:** packaging and preparation succeed without reading credentials or calling models. Fix build/config errors here without modifying earlier run evidence.
+Use the same flags for the live test after removing `--prepare-only`.
+For ordinary ECDSA choose your own time cap. Sprint allows at most 1,200
+seconds and $20 across the harness. For a legacy v1 evaluator only, replace
+`--problem-dir`, `--evaluator-image` and `--interactive-evaluation` with
+`--problem-release v1`. Offline tests cannot qualify for funding. See
+[runtime options](runtime-reference.md#research-tracks-and-runtime-resources).
 
 ## 5. Start the authorized local test
 

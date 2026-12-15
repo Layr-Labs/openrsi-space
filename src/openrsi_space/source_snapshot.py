@@ -3,7 +3,7 @@ import os
 from pathlib import Path, PurePosixPath
 import stat
 
-from .common import OpenRSIError, IGNORED, MAX_BUNDLE_BYTES, RESERVED
+from .common import OpenRSIError, IGNORED, MAX_BUNDLE_BYTES, RESERVED, digest_files
 
 
 def identity(info):
@@ -12,6 +12,20 @@ def identity(info):
 
 def version(info):
     return identity(info), info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _skip(relative, exclude):
+    return any(part in IGNORED or part.startswith('.env') or part == RESERVED
+               for part in relative.parts) or any(
+                   path.as_posix() in exclude for path in (relative, *relative.parents[:-1]))
+
+
+def digest_captured_files(files, *, exclude=None):
+    if exclude is None:
+        from .contracts.harness import SOURCE_EXCLUDES
+        exclude = SOURCE_EXCLUDES
+    return digest_files({path: raw for path, raw in files.items()
+                         if not _skip(PurePosixPath(path), exclude)})
 
 
 def capture(path, *, exclude=frozenset(), harness=False):
@@ -40,8 +54,7 @@ def capture(path, *, exclude=frozenset(), harness=False):
             before = os.fstat(directory)
             for name in sorted(os.listdir(directory)):
                 relative = PurePosixPath(prefix, name)
-                if (relative.as_posix() in exclude or name in IGNORED or name.startswith('.env')
-                        or name == RESERVED):
+                if _skip(relative, exclude):
                     continue
                 if harness:
                     from .contracts.source_safety import check_source_path

@@ -297,7 +297,7 @@ class LocalCheckTests(unittest.TestCase):
             self.assertEqual(decision['status'], 'passed')
             self.assertEqual(decision['request_identity'], request_identity(self.body))
 
-    def test_funded_sprint_uses_standard_evidence_without_a_package_lookup(self):
+    def test_funded_sprint_resolves_exact_legacy_contract(self):
         from openrsi_space.compatibility import EVIDENCE_PROTOCOL
         self.record['data']['configuration']['repository'] = {'commit': 'a' * 40}
         self.save()
@@ -306,6 +306,10 @@ class LocalCheckTests(unittest.TestCase):
             'remote', 'submit', str(self.harness), '--track', 'ecdsa-sprint', '--max-seconds', '1200',
             '--platform-funded', '--provider', 'openrouter', '--model', 'openai/gpt-5.6-sol',
         ])
+        catalog = {'problems': self.body['problem_set'], 'tracks': [{
+            'id': 'ecdsa-sprint', 'run_limits': {'max_seconds': 1200, 'max_model_credits': 20},
+            'problem': {'id': 'ecdsa.fail', 'release': 'v1', 'contract_sha256': digest(self.body['problem_set'])},
+        }]}
         def reply(base, route, bearer, *, document=None):
             if route.startswith('/local-evidence/'):
                 return json.dumps({'protocol': EVIDENCE_PROTOCOL, 'digest': route.split('/')[-1], 'private': True})
@@ -318,18 +322,18 @@ class LocalCheckTests(unittest.TestCase):
                                'request_id': document['request_id']})
         with (patch('openrsi_space.client.transport.endpoint', return_value=self.base),
               patch('openrsi_space.client.transport.solver_token', return_value='synthetic'),
-              patch('openrsi_space.client.transport.fetch') as lookup,
+              patch('openrsi_space.client.transport.fetch', return_value=json.dumps(catalog)) as lookup,
               patch('openrsi_space.client.transport.solver_fetch', side_effect=reply) as send,
               patch('openrsi_space.client.funding.preflight') as funding,
               redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO())):
             remote_command(args, self.state)
             funding.assert_called_once()
-            lookup.assert_not_called()
+            lookup.assert_called_once()
             self.assertEqual(send.call_count, 2)
 
     def test_track_is_optional_and_bound_to_retries(self):
         self.assertNotIn('track_id', self.body)
-        with self.assertRaisesRegex(OpenRSIError, 'Invalid track ID'):
+        with self.assertRaisesRegex(OpenRSIError, 'Invalid track_id'):
             request_body(self.harness, self.base, track_id='bad/track')
         self.body['track_id'] = 'ecdsa-sprint'
         name = digest({'base': self.base, 'body': self.body}) + '.json'
