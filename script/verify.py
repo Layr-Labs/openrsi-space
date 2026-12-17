@@ -245,6 +245,14 @@ def remote_policies(ctx):
            f"public policy commands sent unexpected requests: {ctx.server.hits}")
 
 
+def openai_oauth(ctx):
+    done = run(ctx.python, "-B", "-m", "unittest", "test_openai_oauth",
+               cwd=ROOT / "tests", env=ctx.env)
+    failed = sorted(set(re.findall(r"^(?:FAIL|ERROR): (\w+)", done.stderr, re.MULTILINE)))
+    expect(not failed, "OpenAI OAuth tests failed: " + ", ".join(failed))
+    passed(done)
+
+
 def evidence_export(ctx):
     """The checkout's one-read export tests, run on the installed package instead of src/."""
     done = run(ctx.python, "-B", "-m", "unittest",
@@ -255,7 +263,7 @@ def evidence_export(ctx):
     passed(done)
 
 
-DRIVE = (installed_wheel, local_cli, harness_build, remote_policies, evidence_export)
+DRIVE = (installed_wheel, local_cli, harness_build, remote_policies, evidence_export, openai_oauth)
 
 
 def faults(ctx):
@@ -272,6 +280,11 @@ def faults(ctx):
     expect(one_read.count(VALIDATED) == 1,
            "client/local_evidence.py must call _check_calls(data, events, models) exactly once to seed the reread")
     reread = one_read.replace(VALIDATED, REREAD)
+    oauth = ctx.package / "client/openai_oauth.py"
+    validated_nonce = oauth.read_bytes()
+    nonce_check = b' or not secrets.compare_digest(claim["nonce"].encode(), nonce.encode())'
+    expect(validated_nonce.count(nonce_check) == 1, "OpenAI OAuth sign-in must check the signed nonce exactly once.")
+    ignored_nonce = validated_nonce.replace(nonce_check, b"")
 
     def answer(reply):
         return lambda: setattr(ctx.server, "answer", reply)
@@ -290,6 +303,8 @@ def faults(ctx):
          harness_build, "openrsi-space: Package symlinks are unsupported: escape"),
         ("export-rereads-run-files", lambda: export.write_bytes(reread), lambda: export.write_bytes(one_read),
          evidence_export, "evidence export tests failed: " + ", ".join(EXPORT_TESTS)),
+        ("openai-oauth-ignores-nonce", lambda: oauth.write_bytes(ignored_nonce), lambda: oauth.write_bytes(validated_nonce),
+         openai_oauth, "OpenAI OAuth tests failed: test_rejects_wrong_signed_nonce"),
     )
 
 

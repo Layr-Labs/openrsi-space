@@ -13,6 +13,7 @@ The maintained index of what a solver can do with `openrsi-space` and how `make 
 | Public remote policy | `remote funding-policy`, `remote build-policy`, `remote limits [DIR]` | `remote_policies` | Printed policy equals the served one; three requests without credentials | A real evaluator over HTTPS |
 | Local evidence export | `remote submit --local-run PATH` builds the evidence it uploads from a local run folder | `evidence_export` | Two export tests pass on the installed package: each run file is opened once and the export equals the log validation read | The `remote submit` command itself; linked and renamed records, which only `repository_checks` tests from `src/` |
 | Local runs | `local run DIR` | Not driven | None | Needs Docker and a model account |
+| Local OpenAI OAuth login | `local login-openai --account LABEL`, `local run DIR --problem-dir PATH --openai-oauth LABEL` | `openai_oauth` | Loopback callback and signed synthetic identity, private account selection and rotation, credential-free prepare, and access-only staging for a stand-in Dungeness process | Real browser, OpenAI account or model, Docker, and gateway container isolation |
 | Remote evaluation | `remote submit`, `status`, `wait`, `cancel`, `logs`, `diagnostics`, `artifacts`, `download`, `sharing`, `publish`, `publication`, `funding` | Not driven | None | Needs a Yukon login and a real evaluator |
 | Yukon bridge | `yukon-setup`, `yukon-run`, `yukon-submit`, `yukon-bind` | Not driven | None | Needs a Yukon checkout and login |
 

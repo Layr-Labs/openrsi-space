@@ -91,6 +91,8 @@ def build_parser():
             smoke.add_argument("--timeout", type=int, default=120)
     local = commands.add_parser("local", help="Run your harness locally; model preflight needs no Yukon login.")
     local_sub = local.add_subparsers(dest="operation", required=True)
+    login_openai = local_sub.add_parser("login-openai", help="Connect or reconnect a labeled local OpenAI OAuth account.")
+    login_openai.add_argument("--account", required=True, metavar="LABEL")
     local_run = local_sub.add_parser("run", help="Build, prepare, and run a harness with metered local model access.")
     local_run.add_argument("package", help="Harness source directory.")
     local_run.add_argument("--dungeness", "--dungeness-dir", dest="dungeness",
@@ -128,6 +130,8 @@ def build_parser():
     local_run.add_argument("--local-only", action="store_true", help="Skip the public remote-model preflight for independent local experiments; does not bypass remote admission.")
     local_run.add_argument("--prepare-only", action="store_true", help="Build and prepare the run without reading credentials or calling models.")
     local_access = local_run.add_mutually_exclusive_group()
+    local_access.add_argument("--openai-oauth", metavar="LABEL",
+                              help="Use this connected OpenAI OAuth account for the local package run.")
     local_access.add_argument("--codex-auth-file", nargs="?", const=str(Path.home() / ".codex/auth.json"),
                               help="Use temporary access from your local Codex login; refresh credentials stay outside the run.")
     local_access.add_argument("--grok-auth-file", nargs="?", const=str(Path.home() / ".grok/auth.json"),

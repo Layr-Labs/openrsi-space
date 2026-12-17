@@ -8,7 +8,7 @@ name = "openrsi-space"
 version = "0.2.0"
 description = "Public OpenRSI solver tools, challenge contract, and Yukon receipt integration."
 requires-python = ">=3.11"
-dependencies = ["PyYAML>=6.0.3", "python-dotenv==1.2.4"]
+dependencies = ["PyJWT[crypto]>=2.13.0", "PyYAML>=6.0.3", "python-dotenv==1.2.4"]
 
 [dependency-groups]
 test = ["hypothesis==6.151.9"]
