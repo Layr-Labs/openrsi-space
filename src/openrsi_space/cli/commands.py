@@ -412,6 +412,10 @@ def dispatch(args):
                     print(json.dumps(result, indent=2))
                     return 0 if result["status"] == "completed" else 1
         elif args.command == "local":
+            if args.operation == "login-openai":
+                from openrsi_space.client.openai_oauth import login
+                login(args.account)
+                return 0
             from openrsi_space.integrations.dungeness.local import run
             return run(args, state)
         elif args.command == "yukon-setup":

@@ -29,7 +29,9 @@ LOCAL_PLAN_KEYS = {"minimax-subscription": "TESTBED_MINIMAX_CODING_PLAN_KEY"}
 LOCAL_SESSION_ENV = {"claude-subscription": "TESTBED_CLAUDE_ACCESS_TOKEN",
                      "grok-subscription": "TESTBED_GROK_SUBSCRIPTION_TOKEN"}
 PROVIDERS = frozenset(PROVIDER_ENV) | LOCAL_ONLY_ENV.keys() | LOCAL_PLAN_KEYS.keys() | LOCAL_SESSION_ENV.keys() | {"openai-chatgpt", "google-vertex"}
-SUBSCRIPTION_PROVIDERS = frozenset(LOCAL_SESSION_ENV) | LOCAL_PLAN_KEYS.keys() | {"openai-chatgpt"}
+OPENAI_OAUTH_PROVIDER = "openai-oauth"
+OPENAI_OAUTH_ENV = {OPENAI_OAUTH_PROVIDER: "TESTBED_OPENAI_OAUTH_ACCESS_TOKEN"}
+SUBSCRIPTION_PROVIDERS = frozenset(LOCAL_SESSION_ENV) | LOCAL_PLAN_KEYS.keys() | {"openai-chatgpt", OPENAI_OAUTH_PROVIDER}
 # Read historical configurations without re-enabling their credentials or execution.
 RETIRED_PROVIDERS = frozenset({"kimi-code", "moonshot", "grok-subscription", "minimax-subscription"})
 
@@ -233,9 +235,9 @@ def provider_environment(provider, value):
         return {'TESTBED_VERTEX_ACCESS_TOKEN': value['access_token'],
                 'TESTBED_VERTEX_ACCESS_TOKEN_EXPIRES_AT': value['expires_at'],
                 'TESTBED_VERTEX_PROJECT_ID': value['project_id']}
-    if provider in LOCAL_SESSION_ENV:
+    if provider in LOCAL_SESSION_ENV or provider in OPENAI_OAUTH_ENV:
         validate_session_access(value)
-        name = LOCAL_SESSION_ENV[provider]
+        name = LOCAL_SESSION_ENV.get(provider) or OPENAI_OAUTH_ENV[provider]
         return {name: value["access_token"], name + "_EXPIRES_AT": value["expires_at"]}
     if provider in LOCAL_PLAN_KEYS:
         return {LOCAL_PLAN_KEYS[provider]: value}

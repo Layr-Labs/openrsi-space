@@ -17,8 +17,9 @@ import uuid
 
 from openrsi_space.challenge.preparation import merge_runtime_resources, validate_runtime_override, write_yaml
 from openrsi_space.common import OpenRSIError, canonical, now, read_json, write_json
-from openrsi_space.contracts.accounting import evaluation_models, pricing_schedule
+from openrsi_space.contracts.accounting import evaluation_models, model_prices, pricing_schedule
 from openrsi_space.contracts.harness import IMAGE_RE as IMAGE_ID_RE, SOURCE_EXCLUDES, validate_execution
+from openrsi_space.credentials import OPENAI_OAUTH_PROVIDER
 from openrsi_space.harnesses import executable
 from openrsi_space.integrations.dungeness import diagnostics, local as legacy_local, managed_runtime
 from openrsi_space.integrations.dungeness.runtime_contract import require_capabilities
@@ -400,6 +401,7 @@ def build_package_spec(
 def execute_run_package(
     dungeness_root: Path, spec_path: Path, *,
     output_dir: Path | None = None, validate_only: bool = False, capture_output: bool = False,
+    tmpdir: Path | None = None,
 ) -> tuple[int, str, str]:
     """Invoke `dungeness run-package <spec.json>` as the sole container execution plane."""
     root = Path(dungeness_root).expanduser().resolve()
@@ -407,9 +409,10 @@ def execute_run_package(
                *(["--validate-only"] if validate_only else [])]
     capture_io = validate_only or capture_output
     env_keys = ("PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_DEFAULT_PLATFORM", "TERM")
+    child_env = {**{k: os.environ[k] for k in env_keys if k in os.environ}, **({"TMPDIR": str(tmpdir)} if tmpdir else {})}
     check_cancelled()
     process = subprocess.Popen(
-        command, cwd=root, env={k: os.environ[k] for k in env_keys if k in os.environ},
+        command, cwd=root, env=child_env,
         stdout=subprocess.PIPE if capture_io else None, stderr=subprocess.PIPE if capture_io else None,
         text=capture_io, start_new_session=True,
     )
@@ -513,6 +516,29 @@ def _resolve_cli_evaluation(args, harness_path: Path, env: dict):
     return False, evaluation, models, evaluation, evaluation["limits"]["max_seconds"], evaluation["max_model_credits"], evaluation["limits"].get("max_model_tokens")
 
 
+OPENAI_OAUTH_MODEL, OPENAI_OAUTH_CAPABILITY = "gpt-6.2-sol", "openai-oauth-v1"
+
+
+def _configure_openai_oauth(args, models: list[dict], sources: tuple[Path, ...]) -> tuple[str, tuple[Path, ...]] | None:
+    account = getattr(args, "openai_oauth", None)
+    if account is None:
+        if any(model["provider"] == OPENAI_OAUTH_PROVIDER for model in models):
+            raise OpenRSIError("Select a connected account with --openai-oauth LABEL.")
+        return None
+    if getattr(args, "offline", False):
+        raise OpenRSIError("--openai-oauth cannot be combined with --offline.")
+    if [(m["provider"], m["name"]) for m in models] != [(OPENAI_OAUTH_PROVIDER, OPENAI_OAUTH_MODEL)]:
+        raise OpenRSIError(f"--openai-oauth requires exactly one model: {OPENAI_OAUTH_PROVIDER}/{OPENAI_OAUTH_MODEL}.")
+    if not getattr(args, "dungeness", None):
+        raise OpenRSIError("Use --dungeness PATH for a checkout that supports OpenAI OAuth.")
+    if getattr(args, "pricing", None) or getattr(args, "gateway_image", None):
+        raise OpenRSIError("--openai-oauth uses the pinned prices and the selected checkout's gateway image.")
+    outside = (*sources, Path(args.dungeness).expanduser().resolve())
+    from openrsi_space.client import openai_oauth
+    openai_oauth.session_path(account, *outside)
+    return account, outside
+
+
 def run_cli(args, state: Path) -> int:
     """Execute `openrsi-space local run --problem-dir PATH ...` via `dungeness run-package`."""
     harness_path, problem_dir = Path(args.package).expanduser().resolve(), Path(args.problem_dir).expanduser().resolve()
@@ -523,6 +549,7 @@ def run_cli(args, state: Path) -> int:
     tools_root = resolve_tools_root(problem_dir, getattr(args, "openrsi_problems", None))
     definition, env, src_hash, tls_hash, tools = load_problem_metadata(problem_dir, tools_root)
     offline, evaluation, models, eval_summary, max_seconds, max_credits, max_tokens = _resolve_cli_evaluation(args, harness_path, env)
+    oauth = _configure_openai_oauth(args, models, (harness_path, problem_dir, tools_root, state))
     runtime_override = legacy_local.resolve_local_runtime_override(
         {"id": definition["id"], "release": definition["release"]}, evaluation,
         track_file=getattr(args, "track_file", None), runtime_file=getattr(args, "runtime_file", None),
@@ -531,7 +558,10 @@ def run_cli(args, state: Path) -> int:
     pricing = None
     if not offline:
         pricing = read_json(Path(args.pricing)) if getattr(args, "pricing", None) else pricing_schedule()
-        if not prepare_only and not getattr(args, "local_only", False):
+        if oauth is not None:
+            reference = model_prices({"provider": "openai", "name": OPENAI_OAUTH_MODEL}, pricing)
+            pricing = {**pricing, "entries": [*pricing["entries"], {**reference, "provider": OPENAI_OAUTH_PROVIDER}]}
+        elif not prepare_only and not getattr(args, "local_only", False):
             from openrsi_space.client import model_preflight, transport
             from openrsi_space.client.evaluations import funded_package
             hosted, tools_sha = funded_package(transport.endpoint(), definition["id"])
@@ -542,15 +572,18 @@ def run_cli(args, state: Path) -> int:
     dungeness_root = managed_runtime.resolve(getattr(args, "dungeness", None))
     require_package_capabilities(dungeness_root, interactive=interactive)
     dungeness_commit = managed_runtime.checkout_revision(dungeness_root)
+    if oauth is not None:
+        require_capabilities(dungeness_root, OPENAI_OAUTH_CAPABILITY)
 
     access = None
     if not prepare_only and not offline:
         if not shutil.which("docker"):
             raise OpenRSIError("Install Docker before starting a local package run.")
-        access = legacy_local.credential_input(args, {m["provider"] for m in models})
-        print(f"LOCAL MODEL ACCESS: This local package run uses YOUR model account on this machine, "
-              f"with a {max_credits:g} normalized-credit cap. No credentials are sent to OpenRSI or Yukon.",
-              file=sys.stderr, flush=True)
+        if oauth is None:
+            access = legacy_local.credential_input(args, {m["provider"] for m in models})
+            print(f"LOCAL MODEL ACCESS: This local package run uses YOUR model account on this machine, "
+                  f"with a {max_credits:g} normalized-credit cap. No credentials are sent to OpenRSI or Yukon.",
+                  file=sys.stderr, flush=True)
 
     try:
         architecture = resolve_target_architecture(env)
@@ -583,6 +616,7 @@ def run_cli(args, state: Path) -> int:
             "allowed_models": [[m["provider"], m["name"]] for m in models],
             "pricing_file": str(pricing_file) if pricing_file else None,
             "openrouter_inference_only": any(m["provider"] == "openrouter" for m in models) and os.environ.get("TESTBED_OPENROUTER_INFERENCE_ONLY") == "1",
+            **({"max_parallel_requests": 1} if oauth is not None else {}),
         }
         spec = build_package_spec(
             run_id=run_id, problem_dir=problem_dir, tools_root=tools_root,
@@ -620,12 +654,19 @@ def run_cli(args, state: Path) -> int:
             print(json.dumps(metadata, indent=2))
             return 0
 
-        metadata["status"] = "running"
-        write_json(run_json_path, {**metadata, "pid": os.getpid()})
         try:
+            if oauth is not None:
+                from openrsi_space.client import openai_oauth
+                access = {OPENAI_OAUTH_PROVIDER: openai_oauth.access_token(oauth[0], *oauth[1], min_remaining_seconds=max_seconds)}
+                print(f"Using the selected OpenAI OAuth account with a {max_credits:g} normalized credit limit. "
+                      "Calls use your OpenAI account plan allowance. An in-flight response can exceed the credit limit.",
+                      file=sys.stderr, flush=True)
+            metadata["status"] = "running"
+            write_json(run_json_path, {**metadata, "pid": os.getpid()})
             try:
-                cred_ctx = legacy_local.temporary_environment(access) if access is not None else nullcontext(None)
+                cred_ctx = legacy_local.temporary_environment(access, outside=oauth[1] if oauth else ()) if access is not None else nullcontext(None)
                 with legacy_local._trap_stop_signals(), cred_ctx as staged:
+                    child_tmpdir = None
                     if staged is not None:
                         env_file, staged_env = staged
                         runtime_access = {**spec["model_access"], "provider_env": str(env_file),
@@ -633,16 +674,19 @@ def run_cli(args, state: Path) -> int:
                         runtime_spec_path = env_file.parent / f"spec-{run_id}.json"
                         write_json(runtime_spec_path, {**spec, "model_access": runtime_access})
                         runtime_spec_path.chmod(0o600)
+                        if oauth is not None:
+                            child_tmpdir = env_file.parent / "tmp"
+                            child_tmpdir.mkdir(mode=0o700)
                     else:
                         runtime_spec_path = spec_path
-                    code, _, _ = execute_run_package(dungeness_root, runtime_spec_path, output_dir=output_dir)
+                    code, _, _ = execute_run_package(dungeness_root, runtime_spec_path, output_dir=output_dir, tmpdir=child_tmpdir)
                 metadata.update(status="completed" if code == 0 else "failed", exit_code=code, runtime_exit_code=code)
             except KeyboardInterrupt as error:
                 code = error.code if isinstance(error, legacy_local._RunInterrupted) else 130
                 metadata.update(status="cancelled", exit_code=code)
 
             outputs = read_package_outputs(output_dir)
-            if not offline and outputs["record_status"] == "completed":
+            if not offline and oauth is None and outputs["record_status"] == "completed":
                 from openrsi_space.client.local_check import check_recorded_calls
                 try:
                     check_recorded_calls(output_dir / "record.json", outputs["record"]["data"], models)

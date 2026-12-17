@@ -145,11 +145,14 @@ class RuntimeSetupAndAccountingTests(unittest.TestCase):
         project = tomllib.loads((REPOSITORY_ROOT / "pyproject.toml").read_text())["project"]
         packages = tomllib.loads((REPOSITORY_ROOT / "uv.lock").read_text())["package"]
         declaration = data.draw(st.sampled_from(project["dependencies"]), label="dependency")
-        name, specifier = re.fullmatch(r"([\w.-]+)(.*)", declaration).groups()
+        name, extras, specifier = re.fullmatch(r"([\w.-]+)(?:\[([\w.,-]+)\])?(.*)", declaration).groups()
         name = re.sub(r"[-_.]+", "-", name).lower()
         locked_project = next(package for package in packages if package["name"] == project["name"])
         self.assertIn(name, {item["name"] for item in locked_project["dependencies"]})
-        self.assertIn({"name": name, "specifier": specifier}, locked_project["metadata"]["requires-dist"])
+        requirement = {"name": name, "specifier": specifier}
+        if extras:
+            requirement["extras"] = extras.split(",")
+        self.assertIn(requirement, locked_project["metadata"]["requires-dist"])
         versions = [package["version"] for package in packages if package["name"] == name]
         self.assertTrue(versions, f"Missing locked package for {declaration}")
         if specifier.startswith("=="):

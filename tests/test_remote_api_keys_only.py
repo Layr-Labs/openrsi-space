@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from openrsi_space.common import OpenRSIError
-from openrsi_space.credentials import decode_remote_access, encode_provider_access, require_remote_models
+from openrsi_space.credentials import OPENAI_OAUTH_PROVIDER, decode_remote_access, encode_provider_access, require_remote_models
 from openrsi_space.cli import build_parser
 from openrsi_space.client.evaluations import RemoteClient
 
@@ -52,12 +52,13 @@ class RemoteApiKeysOnlyTests(unittest.TestCase):
         client = RemoteClient.__new__(RemoteClient)
         client.base = 'https://example.invalid'
         client.state = Path('/unused')
-        body = {'evaluation': {'model': {'provider': 'openai-chatgpt', 'name': 'test-model'}}}
-        with patch('openrsi_space.client.evaluations.request_body', return_value=body), \
-             patch('openrsi_space.client.evaluations.transport.solver_fetch') as fetch:
-            with self.assertRaisesRegex(OpenRSIError, 'removed'):
-                client.submit(Path('/unused'))
-            fetch.assert_not_called()
+        for provider in ('openai-chatgpt', OPENAI_OAUTH_PROVIDER):
+            body = {'evaluation': {'model': {'provider': provider, 'name': 'test-model'}}}
+            with self.subTest(provider=provider), patch('openrsi_space.client.evaluations.request_body', return_value=body), \
+                 patch('openrsi_space.client.evaluations.transport.solver_fetch') as fetch:
+                with self.assertRaisesRegex(OpenRSIError, 'removed'):
+                    client.submit(Path('/unused'))
+                fetch.assert_not_called()
 
     def test_remote_cli_rejects_removed_access_renewal(self):
         parser, _ = build_parser()

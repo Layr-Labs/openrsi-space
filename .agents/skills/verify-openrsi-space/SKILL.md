@@ -20,7 +20,7 @@ description: Drive the installed openrsi-space CLI the way a solver does (local 
 
 ## Drive
 
-Each step is a function in `script/verify.py`; its name appears in the output and in the evidence. The CLI runs from the scratch install with only `PATH`, `HOME`, `TMPDIR` and `OPENRSI_EVALUATOR_URL` set, so no source tree, login or token reaches it. Three steps read the checkout, and none of them reads `src/`: `installed_wheel` runs `script/check_installed.py`, `local_cli` reads the version in `pyproject.toml`, and `evidence_export` takes two tests from `tests/`. All three exercise `openrsi_space` from the scratch install.
+Each step is a function in `script/verify.py`; its name appears in the output and in the evidence. The CLI runs from the scratch install with only `PATH`, `HOME`, `TMPDIR` and `OPENRSI_EVALUATOR_URL` set, so no source tree, login or token reaches it. Four steps read the checkout, and none of them reads `src/`: `installed_wheel` runs `script/check_installed.py`, `local_cli` reads the version in `pyproject.toml`, and `evidence_export` and `openai_oauth` run tests from `tests/`. All four exercise `openrsi_space` from the scratch install.
 
 | Step | Commands | Must hold |
 |---|---|---|
@@ -31,6 +31,7 @@ Each step is a function in `script/verify.py`; its name appears in the output an
 | `harness_build` | `openrsi-space harness build DIR` | Prints a `local-build` record and saves the same record under `--state`; `source.zip` there is a readable archive holding every harness file byte for byte (`harness.json` and `agent.py` among them) plus `catalyst-snapshot.json`, a JSON object, with no other entry and no name stored twice |
 | `remote_policies` | `openrsi-space remote funding-policy`, `remote build-policy`, `remote limits DIR` | Each prints a JSON object holding the policy the loopback evaluator served; `limits` counts the harness files; exactly three requests, none with `Authorization` |
 | `evidence_export` | `venv/bin/python -B -m unittest` on `test_carriage_returns_do_not_reopen_the_log` and `test_non_utf8_locale_exports_the_validated_log_after_replacement`, from `tests/` | The installed evidence export opens each run file once and exports the log that validation read |
+| `openai_oauth` | `venv/bin/python -B -m unittest test_openai_oauth` from `tests/` | Local login validates signed identity and scope, saved profiles remain distinct, refresh serializes, and a package launch stages only access and expiry for the child runtime |
 
 ## Seeded faults
 
@@ -44,6 +45,7 @@ Each step is a function in `script/verify.py`; its name appears in the output an
 | `harness-execution-rejected` | Empty `execution.entrypoint` in `harness.json` | `harness_build` | `openrsi-space: entrypoint must be a nonempty command argument list.` |
 | `symlink-outside-harness` | Symlink in the harness pointing outside it | `harness_build` | `openrsi-space: Package symlinks are unsupported: escape` |
 | `export-rereads-run-files` | In the installed `client/local_evidence.py`, right after the `_check_calls(data, events, models)` line, read `usage/events.jsonl` a second time, as text in the locale's encoding, and export those events instead of the validated ones | `evidence_export` | `evidence export tests failed: test_carriage_returns_do_not_reopen_the_log, test_non_utf8_locale_exports_the_validated_log_after_replacement` |
+| `openai-oauth-ignores-nonce` | Remove the comparison of the signed ID token nonce with the pending nonce | `openai_oauth` | `OpenAI OAuth tests failed: test_rejects_wrong_signed_nonce` |
 
 `evidence_export` builds its own last line from the names of the tests that failed, so the diagnostic names both tests; the other steps take the last line the command printed.
 
