@@ -300,6 +300,12 @@ class OpenAIOAuthTests(unittest.TestCase):
                 server.shutdown()
                 worker.join(timeout=2)
 
+        seen_contexts = []
+        real_ctx = oauth.ssl.create_default_context
+        def record_ctx(*args, **kwargs):
+            ctx = real_ctx(*args, **kwargs)
+            seen_contexts.append(ctx)
+            return ctx
         with socket.create_server(("127.0.0.1", 0)) as stalled_tls:
             port = stalled_tls.getsockname()[1]
             def hold_tls():
@@ -308,11 +314,15 @@ class OpenAIOAuthTests(unittest.TestCase):
                     time.sleep(1.5)
                     c.close()
             threading.Thread(target=hold_tls, daemon=True).start()
-            with patch.object(oauth, "REQUEST_TIMEOUT_SECONDS", 0.2):
+            with patch.object(oauth, "REQUEST_TIMEOUT_SECONDS", 0.2), \
+                 patch.object(oauth.ssl, "create_default_context", side_effect=record_ctx):
                 t2 = time.monotonic()
                 with self.assertRaisesRegex(OpenRSIError, "Could not read"):
                     oauth._request_json(f"https://127.0.0.1:{port}/token")
                 self.assertLess(time.monotonic() - t2, 1.0)
+            self.assertEqual(len(seen_contexts), 1)
+            self.assertEqual(seen_contexts[0].minimum_version, oauth.ssl.TLSVersion.TLSv1_2)
+            self.assertIsNone(seen_contexts[0].keylog_filename)
 
         attempts = []
         class StallingSocket:
@@ -616,7 +626,7 @@ else:
             with self.assertRaisesRegex(ValueError, "not eligible"):
                 package_record(Path(metadata["record_path"]), {}, metadata,
                                {"problem_set": [{"adapter": "openrsi-problem-v1"}]}, "test-tools")
-            self.assertIn("Using OpenAI OAuth account solver", err.getvalue())
+            self.assertIn("Using the selected OpenAI OAuth account", err.getvalue())
             self.assertTrue(Path(metadata["spec_path"]).is_file())
             retained = json.loads(Path(metadata["spec_path"]).read_text())
             self.assertIsNone(retained["model_access"]["provider_env"])

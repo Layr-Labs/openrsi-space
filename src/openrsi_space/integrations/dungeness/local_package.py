@@ -658,7 +658,7 @@ def run_cli(args, state: Path) -> int:
             if oauth is not None:
                 from openrsi_space.client import openai_oauth
                 access = {OPENAI_OAUTH_PROVIDER: openai_oauth.access_token(oauth[0], *oauth[1], min_remaining_seconds=max_seconds)}
-                print(f"Using OpenAI OAuth account {oauth[0]} with a {max_credits:g} normalized credit limit. "
+                print(f"Using the selected OpenAI OAuth account with a {max_credits:g} normalized credit limit. "
                       "Calls use your OpenAI account plan allowance. An in-flight response can exceed the credit limit.",
                       file=sys.stderr, flush=True)
             metadata["status"] = "running"

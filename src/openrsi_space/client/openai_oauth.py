@@ -59,7 +59,7 @@ def _request_json(url, fields=None, *, deadline=None):
         if sock is None: raise OSError
         sock.settimeout(max(0.05, deadline - time.monotonic()))
         if target.scheme == "https":
-            ctx = ssl.create_default_context(); ctx.keylog_filename = None
+            ctx = ssl.create_default_context(); ctx.keylog_filename = None; ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             sock = ctx.wrap_socket(sock, server_hostname=target.hostname, do_handshake_on_connect=False)
             active.append(sock)
             if expired.is_set(): raise TimeoutError
