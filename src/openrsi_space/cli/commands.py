@@ -225,12 +225,15 @@ def remote_command(args, state):
             raise OpenRSIError("Choose --problem for a package or --problem-release for a legacy run.")
         if args.problem is not None and not platform_access(config):
             raise OpenRSIError("--problem requires --platform-funded.")
-        pending_id, package_problem = pending_submission(
+        pending_id, saved_problem = pending_submission(
             state, client.base, Path(args.package), config, publication, execution,
             problem_id=args.problem, track_id=track_id, problem_release=args.problem_release)
         selection = {}
         tools_sha = None
-        if args.problem is not None or (track_id and platform_access(config) and not args.problem_release):
+        if pending_id and saved_problem.get("adapter") is None:
+            selection["pending_legacy"] = saved_problem
+        elif args.problem is not None or (track_id and platform_access(config) and not args.problem_release):
+            package_problem = saved_problem
             if not pending_id:
                 package_problem, tools_sha = funded_package(client.base, args.problem, track_id=track_id, evaluation=config)
             if package_problem is not None:

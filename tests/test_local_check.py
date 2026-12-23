@@ -341,6 +341,58 @@ class LocalCheckTests(unittest.TestCase):
         self.replay_saved(body, flags)
         self.replay_saved(body, [*flags, "--problem-release", "v1", "--local-run", str(self.root / "removed-run.json")])
 
+    def test_saved_legacy_request_survives_removal_from_the_installed_catalog(self):
+        body = request_body(self.harness, self.base, evaluation_overrides={"platform_funded": True})
+        with patch("openrsi_space.client.evaluations.initial_problems", side_effect=OpenRSIError("retired")):
+            self.replay_saved(body, ["--platform-funded"])
+            self.replay_saved(body, ["--platform-funded", "--problem-release", "v1"])
+
+    def test_unreadable_pending_record_cannot_fall_through_to_new_funding(self):
+        from openrsi_space.client.evaluations import pending_submission
+        body = request_body(self.harness, self.base, evaluation_overrides={"platform_funded": True})
+        path = self.state / "remote/pending" / (digest({"base": self.base, "body": body}) + ".json")
+        path.parent.mkdir(parents=True)
+        for damaged in ("{", json.dumps({**body, "request_id": "broken"})):
+            path.write_text(damaged)
+            with self.subTest(data=damaged[:8]), self.assertRaisesRegex(OpenRSIError, "pending submission"):
+                pending_submission(self.state, self.base, self.harness, body["evaluation"],
+                                   body["publication"], None)
+            self.assertEqual(path.read_text(), damaged)
+
+    def test_saved_problem_rejection_explains_safe_recovery(self):
+        from openrsi_space.client.transport import HTTPFailure
+        error = HTTPFailure(400, {"code": "problem_set_mismatch"})
+        error.saved_request_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        self.assertIn("confirm", str(error))
+        self.assertIn("--state", str(error))
+
+    def test_resumed_quote_expiry_requires_confirmation_and_never_starts_another_run(self):
+        from openrsi_space.client.transport import HTTPFailure
+        client = RemoteClient(self.state, bearer="synthetic")
+        client.base = self.base
+        key = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        request = {**self.body, "request_id": key}
+        pending = client.pending_path(self.body)
+        quote = self.state / "remote/quotes" / pending.name
+        write_json(pending, request)
+        write_json(quote, self.body["pricing"])
+        decision = self.check()
+        for details in ({}, {"reason": "pricing_quote_expired", "request_id": key.replace("a", "b")}):
+            with (patch("openrsi_space.client.transport.solver_fetch", side_effect=HTTPFailure(410, details)),
+                  self.assertRaises(HTTPFailure)):
+                client.submit(self.harness, local_check=decision)
+            self.assertTrue(pending.exists() and quote.exists())
+        for cached in (True, False):
+            write_json(pending, request)
+            expired = HTTPFailure(410, {"reason": "pricing_quote_expired", "request_id": key})
+            self.assertEqual(quote.exists(), cached)
+            with (self.subTest(cached=cached),
+                  patch("openrsi_space.client.transport.solver_fetch", side_effect=expired) as send,
+                  self.assertRaisesRegex(OpenRSIError, "expired before acceptance")):
+                client.submit(self.harness, local_check=decision)
+            send.assert_called_once_with(self.base, "/evaluations", "synthetic", document=request)
+            self.assertFalse(pending.exists() or quote.exists())
+
     def test_ambiguous_saved_requests_stop_before_catalog_lookup(self):
         from openrsi_space.client.evaluations import pending_submission
         body = request_body(self.harness, self.base, evaluation_overrides=dict(

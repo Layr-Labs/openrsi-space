@@ -81,36 +81,42 @@ def _resolve_funded(catalog, problem_id, track_id, evaluation):
 def pending_submission(state, base, submission, config, publication, execution, *,
                        problem_id=None, track_id=None, problem_release=None):
     """An uncertain operation is bound to the original contract, even after a cutover."""
+    if _environment("OPENRSI_LOCAL_ECDSA") == "1" or _environment("OPENRSI_LOCAL_TEST") == "1":
+        return None, None
     source = None
     matches = []
     for folder in (state / "remote/pending", state / "yukon/pending"):
         for path in folder.glob("*.json"):
+            if not re.fullmatch(r"[0-9a-f]{64}", path.stem):
+                continue
             try:
                 saved = read_json(path)
                 request_id = saved.pop("request_id")
+                # The origin is encoded only in the filename. Other origins may
+                # legitimately have pending requests with an identical body.
+                if path.name != digest({"base": base, "body": saved}) + ".json":
+                    continue
                 problem, = saved["problem_set"]
-                if (not transport.safe_uuid(request_id) or saved["protocol"] != PROTOCOL
-                        or saved["evidence_mode"] != "remote" or saved["evaluation"] != config
+                if not transport.safe_uuid(request_id) or saved["protocol"] != PROTOCOL:
+                    raise ValueError
+                if (saved["evidence_mode"] != "remote" or saved["evaluation"] != config
                         or saved["publication"] != publication or saved.get("track_id") != track_id
                         or saved["context"] != {"kind": "yukon-solver"}
-                        or (problem_id is not None and problem["id"] != problem_id)
-                        or path.name != digest({"base": base, "body": saved}) + ".json"):
+                        or (problem_id is not None and problem["id"] != problem_id)):
                     continue
-                if (problem_release is None and (problem_id is not None or track_id is not None)
-                        and problem.get("adapter") == "openrsi-problem-v1"):
-                    package = problem
-                elif (problem_id is None and problem.get("adapter") is None
-                      and [problem] == initial_problems(release=problem_release)):
-                    package = None
-                else:
+                package = (problem_release is None and (problem_id is not None or track_id is not None)
+                           and problem.get("adapter") == "openrsi-problem-v1")
+                legacy = (problem_id is None and problem.get("adapter") is None
+                          and problem["release"] == (problem_release or "v1"))
+                if not (package or legacy):
                     continue
                 version = saved["source"]["digest"]
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
-                continue
+                raise OpenRSIError("Cannot verify a pending submission. Check its status before retrying.") from None
             if source is None:
                 source = source_snapshot(submission, execution)[0]["version"]
             if version == source:
-                matches.append((request_id, package))
+                matches.append((request_id, problem))
     if len(matches) > 1:
         raise OpenRSIError("Multiple pending submissions match. Check the existing evaluations before retrying.")
     return matches[0] if matches else (None, None)
@@ -118,7 +124,7 @@ def pending_submission(state, base, submission, config, publication, execution, 
 
 def request_body(submission: Path, base: str, *, judge=None, context=None, package_problem=None,
                  evaluation_overrides=None, pricing=None, check_pricing=True, execution=None,
-                 publication=None, problem_release=None, track_id=None) -> dict:
+                 publication=None, problem_release=None, track_id=None, pending_legacy=None) -> dict:
     if track_id is not None:
         validate_track_id(track_id)
     from openrsi_space.publication import publication_choices
@@ -140,6 +146,8 @@ def request_body(submission: Path, base: str, *, judge=None, context=None, packa
         if problem_release or _environment("OPENRSI_LOCAL_ECDSA") == "1" or _environment("OPENRSI_LOCAL_TEST") == "1":
             raise OpenRSIError("Select a remote package separately from a legacy release or local fixture.")
         problem_set, mode, judge = [package_problem], "remote", package_problem["judge"]
+    elif pending_legacy is not None:
+        problem_set, mode = [pending_legacy], "remote"
     else:
         problem_set, mode = initial_problems(release=problem_release), "remote"
     if _environment("OPENRSI_LOCAL_ECDSA") == "1":
@@ -193,20 +201,23 @@ class RemoteClient:
 
     def submit(self, submission: Path, *, judge=None, model_token=None, evaluation_overrides=None,
                execution=None, publication=None, problem_release=None, track_id=None,
-               local_check=None, auto_publication=None, package_problem=None, _quote_retry=False):
+               local_check=None, auto_publication=None, package_problem=None, pending_legacy=None, _quote_retry=False):
         if os.environ.get("GITHUB_ACTIONS") == "true":
             raise OpenRSIError("GitHub Actions must retrieve an existing result through openrsi-space yukon-run.")
+        resume = local_check and local_check.get("status") == "resuming" and not _quote_retry
+        if pending_legacy is not None and not resume:
+            raise OpenRSIError("A saved legacy contract requires its original pending submission.")
         submission = submission.resolve()
         body = request_body(submission, self.base, judge=judge, evaluation_overrides=evaluation_overrides,
                             check_pricing=False, execution=execution, publication=publication,
-                            problem_release=problem_release, track_id=track_id, package_problem=package_problem)
+                            problem_release=problem_release, track_id=track_id, package_problem=package_problem,
+                            pending_legacy=pending_legacy)
         from openrsi_space.credentials import require_remote_models, decode_remote_access
         require_remote_models(evaluation_models(body['evaluation']))
         if local_check is not None:
             from .local_check import request_identity
             if local_check.get('request_identity') != request_identity(body):
                 raise OpenRSIError('Submission changed after its local check; review it and retry.')
-        resume = local_check and local_check.get("status") == "resuming" and not _quote_retry
         quote_path = None
         if resume:
             from .local_check import pending_request
@@ -289,12 +300,19 @@ class RemoteClient:
                     error.diagnostic_path = diagnostic
                 except OSError:
                     error.diagnostic_write_failed = True
-                if error.status != 410 or quote_path is None or _quote_retry:
+                if error.status != 410 or _quote_retry or (not resume and quote_path is None):
                     raise
-                # 410 is an explicit service guarantee that this operation has
-                # not been accepted. Unknown outcomes never reach this path.
+                # A proxy can also return 410. Discard an uncertain operation
+                # only on an explicit expiry response for this request.
+                if resume and (error.details.get("reason") != "pricing_quote_expired"
+                               or error.details.get("request_id") != request["request_id"]):
+                    raise
                 pending.unlink()
-                quote_path.unlink(missing_ok=True)
+                if quote_path is not None:
+                    quote_path.unlink(missing_ok=True)
+                if resume:
+                    raise OpenRSIError("The saved quote expired before acceptance. Review the current "
+                                       "contract and submit again for a new quote.") from error
                 accepted = None
             if accepted is None:
                 identity = None
