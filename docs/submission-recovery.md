@@ -51,6 +51,13 @@ whereas a timeout or dropped connection during `POST /evaluations` leaves
 acceptance uncertain. Preparation failures may lack both `request_id` and
 `evaluation_id`; report the timestamp and any correlation/edge IDs.
 
+If the service retired the problem after you submitted, repeat the original
+command with the same account, endpoint, source and settings. The CLI checks
+saved operations before looking up the current package or track. An exact
+retry of an accepted request returns the original ID, even for a failed or
+cancelled evaluation. If multiple saved operations match, keep them intact
+and check the existing IDs before you try again.
+
 | Symptom | Next action | Expected result / escalation |
 | --- | --- | --- |
 | `Local Dungeness check required` | Pass `--local-run PATH` to the original ended local record and check source, problem, model/reasoning, recorded cap, and settled exchanges against [local evidence rules](funding-and-scoring.md#local-access-and-remote-eligibility). | Reuse a qualifying record; run another local test only if a real mismatch or incomplete exchange requires it. A valid local circuit is not required. |

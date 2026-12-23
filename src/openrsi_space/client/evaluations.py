@@ -78,6 +78,44 @@ def _resolve_funded(catalog, problem_id, track_id, evaluation):
     return problem, tools
 
 
+def pending_submission(state, base, submission, config, publication, execution, *,
+                       problem_id=None, track_id=None, problem_release=None):
+    """An uncertain operation is bound to the original contract, even after a cutover."""
+    source = None
+    matches = []
+    for folder in (state / "remote/pending", state / "yukon/pending"):
+        for path in folder.glob("*.json"):
+            try:
+                saved = read_json(path)
+                request_id = saved.pop("request_id")
+                problem, = saved["problem_set"]
+                if (not transport.safe_uuid(request_id) or saved["protocol"] != PROTOCOL
+                        or saved["evidence_mode"] != "remote" or saved["evaluation"] != config
+                        or saved["publication"] != publication or saved.get("track_id") != track_id
+                        or saved["context"] != {"kind": "yukon-solver"}
+                        or (problem_id is not None and problem["id"] != problem_id)
+                        or path.name != digest({"base": base, "body": saved}) + ".json"):
+                    continue
+                if (problem_release is None and (problem_id is not None or track_id is not None)
+                        and problem.get("adapter") == "openrsi-problem-v1"):
+                    package = problem
+                elif (problem_id is None and problem.get("adapter") is None
+                      and [problem] == initial_problems(release=problem_release)):
+                    package = None
+                else:
+                    continue
+                version = saved["source"]["digest"]
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+            if source is None:
+                source = source_snapshot(submission, execution)[0]["version"]
+            if version == source:
+                matches.append((request_id, package))
+    if len(matches) > 1:
+        raise OpenRSIError("Multiple pending submissions match. Check the existing evaluations before retrying.")
+    return matches[0] if matches else (None, None)
+
+
 def request_body(submission: Path, base: str, *, judge=None, context=None, package_problem=None,
                  evaluation_overrides=None, pricing=None, check_pricing=True, execution=None,
                  publication=None, problem_release=None, track_id=None) -> dict:
@@ -168,9 +206,28 @@ class RemoteClient:
             from .local_check import request_identity
             if local_check.get('request_identity') != request_identity(body):
                 raise OpenRSIError('Submission changed after its local check; review it and retry.')
+        resume = local_check and local_check.get("status") == "resuming" and not _quote_retry
         quote_path = None
+        if resume:
+            from .local_check import pending_request
+            saved = pending_request(self.state, body, self.base)
+            if not saved or saved["request_id"] != local_check["request_id"]:
+                raise OpenRSIError("Pending submission changed after its local check. Retry the command.")
+            if not isinstance(saved.get("pricing"), dict):
+                raise OpenRSIError("Invalid pricing in saved submission.")
+            cached = self.state / "remote/quotes" / (digest({"base": self.base, "body": body}) + ".json")
+            if cached.is_file() and read_json(cached) == saved["pricing"]:
+                quote_path = cached
+            body["pricing"] = saved["pricing"]
+            if "local_evidence" in saved:
+                body["local_evidence"] = saved["local_evidence"]
+            try:
+                validate_evaluation_config(body["evaluation"], pricing=body["pricing"])
+            except (KeyError, TypeError, OpenRSIError) as error:
+                raise OpenRSIError("Invalid pricing in saved submission.") from error
         try:
-            validate_evaluation_config(body["evaluation"])
+            if not resume:
+                validate_evaluation_config(body["evaluation"])
         except OpenRSIError:
             # Shape/provider checks have already passed; resolve new model prices
             # at the service before sending any model credential.
@@ -187,11 +244,14 @@ class RemoteClient:
                     private_json(quote_path, body["pricing"])
             validate_evaluation_config(body["evaluation"], pricing=body["pricing"])
         from openrsi_space.credentials import temporary_access
-        if temporary_access(body["evaluation"]):
+        if resume and temporary_access(body["evaluation"]):
+            # The original credential is never part of the durable operation.
+            model_token = None
+        elif temporary_access(body["evaluation"]):
             decode_remote_access(body['evaluation'], model_token)
         elif model_token is not None:
             raise OpenRSIError("This access mode does not accept personal model credentials.")
-        if platform_access(body['evaluation']):
+        if platform_access(body['evaluation']) and not resume:
             from .funding import preflight
             preflight(self, body)
             from .local_evidence import attach
@@ -200,8 +260,12 @@ class RemoteClient:
         with request_lock(pending):
             if pending.is_file():
                 request = read_json(pending)
+                if resume and request.get("request_id") != local_check["request_id"]:
+                    raise OpenRSIError("Pending submission changed. Retry the command.")
                 if {k: v for k, v in request.items() if k != "request_id"} != body:
                     raise OpenRSIError("Saved evaluation request does not match the current source/configuration.")
+            elif resume:
+                raise OpenRSIError("Pending submission disappeared. Check its status before retrying.")
             else:
                 request = {**body, "request_id": str(uuid.uuid4())}
                 private_json(pending, request)

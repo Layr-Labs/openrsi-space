@@ -96,6 +96,12 @@ class EvidenceExportTests(LocalCheckTests):
               patch("openrsi_space.client.transport.solver_fetch", side_effect=submit),
               redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
             remote_command(args, self.state)
+            # Retirement can remove both the contract and its track from discovery.
+            with patch("openrsi_space.client.transport.fetch", side_effect=AssertionError("new catalog")):
+                remote_command(args, self.state)
+                args.local_run = None
+                remote_command(args, self.state)
+            self.assertEqual(sent, [sent[0]] * 3)
         self.assertEqual(sent[0]["problem_set"], [task])
         self.assertEqual(sent[0].get("track_id"), track)
         self.assertEqual(sent[0]["judge"], task["judge"])

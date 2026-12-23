@@ -297,6 +297,106 @@ class LocalCheckTests(unittest.TestCase):
             self.assertEqual(decision['status'], 'passed')
             self.assertEqual(decision['request_identity'], request_identity(self.body))
 
+    def test_unqualified_submission_does_not_select_a_new_package(self):
+        args = build_parser()[0].parse_args(["remote", "submit", str(self.harness), "--platform-funded"])
+        with (patch("openrsi_space.client.evaluations.RemoteClient") as client,
+              patch("openrsi_space.client.transport.fetch", side_effect=AssertionError("new catalog")),
+              redirect_stderr(io.StringIO()), self.assertRaisesRegex(OpenRSIError, "Local Dungeness check")):
+            client.return_value.base = self.base
+            remote_command(args, self.state)
+
+    def replay_saved(self, body, flags):
+        request = {**body, "request_id": "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee"}
+        name = digest({"base": self.base, "body": body}) + ".json"
+        write_json(self.state / "remote/pending" / name, request)
+        args = build_parser()[0].parse_args(["remote", "submit", str(self.harness), *flags])
+        with (patch("openrsi_space.client.transport.endpoint", return_value=self.base),
+              patch("openrsi_space.client.transport.solver_token", return_value="synthetic"),
+              patch("openrsi_space.client.transport.fetch", side_effect=AssertionError("new catalog")),
+              patch("openrsi_space.client.transport.solver_fetch", return_value=json.dumps({
+                  "evaluation_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "request_id": request["request_id"]})) as send,
+              redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO())):
+            remote_command(args, self.state)
+        send.assert_called_once_with(self.base, "/evaluations", "synthetic", document=request)
+
+    def test_previous_funded_request_without_evidence(self):
+        body = request_body(self.harness, self.base, evaluation_overrides={"platform_funded": True})
+        self.assertNotIn("local_evidence", body)
+        self.replay_saved(body, ["--platform-funded"])
+
+    def test_retired_temporary_request_never_reads_a_new_credential(self):
+        from openrsi_space.credentials import TEMPORARY_GRANT
+        config = deepcopy(self.body["evaluation"])
+        config["llm_access"]["grant_id"] = TEMPORARY_GRANT
+        write_json(self.harness / "evaluation.json", config)
+        self.replay_saved(request_body(self.harness, self.base), [
+            "--prompt-model-token", "--local-run", str(self.root / "removed-run.json")])
+
+    def test_saved_legacy_request_round_trip(self):
+        overrides = dict(platform_funded=True, provider="openrouter", model="openai/gpt-5.6-sol")
+        body = request_body(self.harness, self.base, evaluation_overrides=overrides)
+        body["local_evidence"] = "a" * 64
+        body["pricing"] = {**body["pricing"], "previous": True}
+        flags = ["--platform-funded", "--provider", overrides["provider"], "--model", overrides["model"]]
+        self.replay_saved(body, flags)
+        self.replay_saved(body, [*flags, "--problem-release", "v1", "--local-run", str(self.root / "removed-run.json")])
+
+    def test_ambiguous_saved_requests_stop_before_catalog_lookup(self):
+        from openrsi_space.client.evaluations import pending_submission
+        body = request_body(self.harness, self.base, evaluation_overrides=dict(
+            platform_funded=True, provider="openrouter", model="openai/gpt-5.6-sol"))
+        for key, folder in (("a", "remote"), ("b", "yukon")):
+            saved = {**body, "local_evidence": key * 64}
+            name = digest({"base": self.base, "body": saved}) + ".json"
+            write_json(self.state / folder / "pending" / name,
+                       {**saved, "request_id": key * 8 + "-bbbb-4ccc-8ddd-eeeeeeeeeeee"})
+        with (patch("openrsi_space.client.transport.fetch", side_effect=AssertionError("new catalog")),
+              self.assertRaisesRegex(OpenRSIError, "Multiple pending")):
+            pending_submission(self.state, self.base, self.harness, body["evaluation"],
+                               body["publication"], None)
+
+    def test_pending_package_is_scoped_to_origin_and_explicit_selection(self):
+        from openrsi_space.client.evaluations import pending_submission
+        task = dict(adapter="openrsi-problem-v1", id="alpha", release="retired", judge={"policies": []})
+        body = request_body(self.harness, self.base, package_problem=task,
+                            evaluation_overrides=dict(platform_funded=True, provider="openrouter",
+                                                      model="openai/gpt-5.6-sol"))
+        key = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        name = digest({"base": self.base, "body": body}) + ".json"
+        write_json(self.state / "remote/pending" / name, {**body, "request_id": key})
+
+        def find(base=self.base, problem="alpha", config=body["evaluation"]):
+            return pending_submission(self.state, base, self.harness, config, body["publication"], None,
+                                      problem_id=problem)
+
+        self.assertEqual(find(), (key, task))
+        self.assertEqual(find(base="https://other.example.test"), (None, None))
+        self.assertEqual(find(problem=None), (None, None))
+        self.assertEqual(find(problem="beta"), (None, None))
+        self.assertEqual(find(config={**body["evaluation"], "max_model_credits": 1}), (None, None))
+        (self.harness / "extra.txt").write_text("changed")
+        self.assertEqual(find(), (None, None))
+
+    def test_disappearing_pending_operation_cannot_create_a_new_request(self):
+        from contextlib import contextmanager
+        request_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        client = RemoteClient(self.state, bearer="synthetic")
+        client.base = self.base
+        path = client.pending_path(self.body)
+        write_json(path, {**self.body, "request_id": request_id})
+        decision = self.check()
+
+        @contextmanager
+        def cleared_by_other_client(locked):
+            locked.unlink()
+            yield
+
+        with (patch("openrsi_space.client.evaluations.request_lock", cleared_by_other_client),
+              patch("openrsi_space.client.transport.solver_fetch", side_effect=AssertionError("new request")),
+              self.assertRaisesRegex(OpenRSIError, "disappeared")):
+            client.submit(self.harness, local_check=decision)
+        self.assertFalse(path.exists())
+
     def test_funded_sprint_resolves_exact_legacy_contract(self):
         from openrsi_space.compatibility import EVIDENCE_PROTOCOL
         self.record['data']['configuration']['repository'] = {'commit': 'a' * 40}
