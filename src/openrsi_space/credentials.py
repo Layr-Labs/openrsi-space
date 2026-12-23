@@ -124,7 +124,7 @@ def remote_api_keys(token):
 
 def decode_remote_access(evaluation, token):
     """Decode API keys without any subscription-login decoding or staging."""
-    from openrsi_space.tiers import evaluation_models
+    from openrsi_space.contracts.accounting import evaluation_models
     models = evaluation_models(evaluation)
     require_remote_models(models)
     providers = {model['provider'] for model in models}

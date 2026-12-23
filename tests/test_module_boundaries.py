@@ -1,6 +1,7 @@
 """Keep shared contracts usable by the verifier without client/execution imports."""
 import ast
 import importlib
+import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
@@ -27,6 +28,29 @@ class ModuleBoundaryTests(unittest.TestCase):
                     with self.subTest(path=path.name, dependency=name):
                         self.assertFalse(any(name == prefix or name.startswith(prefix + ".")
                                              for prefix in forbidden))
+
+    def test_internal_imports_use_canonical_modules(self):
+        root = Path(openrsi_space.__file__).parent
+        aliases = {
+            "_legacy_dungeness", "agent_setup", "executable", "harness_catalog", "knowledge_base",
+            "local", "paper_library", "problem_assets", "problems", "receipts", "remote",
+            "runtime_contract", "task_setup", "tiers", "yukon", "yukon_submit",
+        }
+        for path in root.rglob("*.py"):
+            if "problem-set" in path.parts:
+                continue
+            package = ".".join(path.parent.relative_to(root.parent).parts)
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.ImportFrom):
+                    base = importlib.util.resolve_name("." * node.level + (node.module or ""), package)
+                    names = [f"{base}.{item.name}" for item in node.names]
+                elif isinstance(node, ast.Import):
+                    names = [item.name for item in node.names]
+                else:
+                    continue
+                for name in names:
+                    if name.startswith("openrsi_space."):
+                        self.assertNotIn(name.split(".")[1], aliases, f"{path}:{node.lineno} {name}")
 
     def test_old_imports_resolve_to_canonical_implementations(self):
         for old, new in {
