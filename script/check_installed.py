@@ -16,7 +16,7 @@ from unittest.mock import patch
 import openrsi_space
 from openrsi_space.challenge import assets, catalog, papers
 from openrsi_space.challenge.paths import PROBLEM_SET
-from openrsi_space.cli import main
+from openrsi_space.cli.commands import main
 from openrsi_space.contracts.accounting import pricing_schedule
 from openrsi_space.contracts.harness import validate_execution
 from openrsi_space.client import evaluations

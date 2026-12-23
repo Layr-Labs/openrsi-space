@@ -1,3 +1,3 @@
-from . import main
+from .commands import main
 
 raise SystemExit(main())

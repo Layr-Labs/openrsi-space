@@ -219,15 +219,23 @@ def remote_command(args, state):
                   'receipt and provided metadata using your local Yukon login. The server retains no Yukon '
                   'key while research runs. Reconnect with remote wait if you stop this command.',
                   file=sys.stderr, flush=True)
-        from openrsi_space.client.evaluations import request_body, funded_package
+        from openrsi_space.client.evaluations import funded_package, pending_submission, request_body
         from openrsi_space.client.local_check import check_submission
+        if args.problem is not None and args.problem_release:
+            raise OpenRSIError("Choose --problem for a package or --problem-release for a legacy run.")
+        if args.problem is not None and not platform_access(config):
+            raise OpenRSIError("--problem requires --platform-funded.")
+        pending_id, saved_problem = pending_submission(
+            state, client.base, Path(args.package), config, publication, execution,
+            problem_id=args.problem, track_id=track_id, problem_release=args.problem_release)
         selection = {}
-        if args.problem is not None or (track_id and platform_access(config) and not args.problem_release):
-            if args.problem_release:
-                raise OpenRSIError("Choose --problem for a package or --problem-release for a legacy run.")
-            if not platform_access(config):
-                raise OpenRSIError("--problem requires --platform-funded.")
-            package_problem, tools_sha = funded_package(client.base, args.problem, track_id=track_id, evaluation=config)
+        tools_sha = None
+        if pending_id and saved_problem.get("adapter") is None:
+            selection["pending_legacy"] = saved_problem
+        elif args.problem is not None or (track_id and platform_access(config) and not args.problem_release):
+            package_problem = saved_problem
+            if not pending_id:
+                package_problem, tools_sha = funded_package(client.base, args.problem, track_id=track_id, evaluation=config)
             if package_problem is not None:
                 if auto_publication is not None:
                     raise OpenRSIError("Package results appear on the dashboard without Yukon publication.")
@@ -240,14 +248,19 @@ def remote_command(args, state):
                             problem_release=args.problem_release,
                             **({"track_id": track_id} if track_id is not None else {}),
                             check_pricing=False)
+        # The original evidence is immutable on retry, even with --local-run.
         local_check = check_submission(state, Path(args.package), body, client.base,
-                                       local_run=args.local_run,
-                                       **({"tools_sha256": tools_sha} if selection else {}))
+                                       local_run=None if pending_id else args.local_run,
+                                       **({"tools_sha256": tools_sha} if tools_sha is not None else {}))
+        if pending_id and local_check.get("request_id") != pending_id:
+            raise OpenRSIError("Pending submission changed. Check its status before retrying.")
         print(f"Local Dungeness check: {local_check['status']}" +
               (f" ({local_check['run_id']})" if 'run_id' in local_check else ""),
               file=sys.stderr, flush=True)
-        model_access_notice(args, client, config)
-        model_token = model_access_input(args)
+        model_token = None
+        if local_check["status"] != "resuming":
+            model_access_notice(args, client, config)
+            model_token = model_access_input(args)
         try:
             accepted = client.submit(Path(args.package), **(
                 {"model_token": model_token} if model_token is not None else {}),

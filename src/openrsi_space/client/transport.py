@@ -223,8 +223,13 @@ class HTTPFailure(OpenRSIError):
             message += '; evidence upload failed before evaluation submission. Keep the harness and local run while diagnosing this error.'
         elif safe_uuid(self.saved_request_id):
             message += f'; saved request {self.saved_request_id} preserved.'
-            message += (' Diagnose the rejection before retrying.' if self.status in (400, 413, 415, 422)
-                        else ' Retry the same saved request ID; do not create a duplicate run.')
+            if self.status == 400 and self.details.get('code') == 'problem_set_mismatch':
+                message += (' Ask the operator to confirm whether this request was accepted. '
+                            'Only after confirming it was rejected, use a separate --state directory '
+                            'to submit a new contract.')
+            else:
+                message += (' Diagnose the rejection before retrying.' if self.status in (400, 413, 415, 422)
+                            else ' Retry the same saved request ID; do not create a duplicate run.')
         if self.diagnostic_path is not None:
             message += f' Sanitized admission diagnostics: {self.diagnostic_path}'
         elif self.diagnostic_write_failed:
