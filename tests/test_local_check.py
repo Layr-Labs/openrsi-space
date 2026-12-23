@@ -366,6 +366,16 @@ class LocalCheckTests(unittest.TestCase):
         self.assertIn("confirm", str(error))
         self.assertIn("--state", str(error))
 
+    def test_null_success_cannot_trigger_a_second_submission(self):
+        client = RemoteClient(self.state, bearer="synthetic")
+        client.base = self.base
+        with (patch("openrsi_space.client.transport.solver_fetch",
+                    side_effect=[b"null", AssertionError("second submission")]) as send,
+              self.assertRaises(OpenRSIError)):
+            client.submit(self.harness)
+        self.assertEqual(send.call_count, 1)
+        self.assertTrue(client.pending_path(self.body).exists())
+
     def test_resumed_quote_expiry_requires_confirmation_and_never_starts_another_run(self):
         from openrsi_space.client.transport import HTTPFailure
         client = RemoteClient(self.state, bearer="synthetic")

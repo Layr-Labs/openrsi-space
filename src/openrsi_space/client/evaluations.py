@@ -287,6 +287,8 @@ class RemoteClient:
             try:
                 accepted = json.loads(transport.solver_fetch(self.base, "/evaluations", self.bearer,
                                                    document=request, **private))
+                if not isinstance(accepted, dict):
+                    raise OpenRSIError("Invalid evaluation response. Retry the same saved request.")
             except transport.HTTPFailure as error:
                 error.saved_request_id = transport.safe_uuid(request.get('request_id'))
                 # Keep only the transport's allowlisted diagnostic projection, not
@@ -304,8 +306,8 @@ class RemoteClient:
                     raise
                 # A proxy can also return 410. Discard an uncertain operation
                 # only on an explicit expiry response for this request.
-                if resume and (error.details.get("reason") != "pricing_quote_expired"
-                               or error.details.get("request_id") != request["request_id"]):
+                if (error.details.get("reason") != "pricing_quote_expired"
+                        or error.details.get("request_id") != request["request_id"]):
                     raise
                 pending.unlink()
                 if quote_path is not None:
@@ -317,7 +319,7 @@ class RemoteClient:
             if accepted is None:
                 identity = None
             else:
-                identity = evaluation_id(accepted.get("evaluation_id") if isinstance(accepted, dict) else None)
+                identity = evaluation_id(accepted.get("evaluation_id"))
                 if accepted.get("request_id") != request["request_id"]:
                     raise OpenRSIError("Evaluator accepted a different operation key.")
                 session_path = self.folder(identity) / "session.json"
