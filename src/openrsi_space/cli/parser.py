@@ -101,6 +101,8 @@ def build_parser():
                            help="Pinned problem release: v1 has eight licensed papers bundled for offline preparation.")
     local_run.add_argument("--problem-dir", type=Path, metavar="PATH",
                            help="Run a local openrsi-problem-v1 package directory through dungeness run-package.")
+    local_run.add_argument("--track", metavar="ID",
+                           help="Select a remote track ID for funded-package preflight and track run limits (requires --problem-dir).")
     local_run.add_argument("--openrsi-problems", type=Path, metavar="PATH",
                            help="openrsi-problems checkout providing package tools (auto-detected when --problem-dir is inside it).")
     local_run.add_argument("--interactive-evaluation", action="store_true", default=False,

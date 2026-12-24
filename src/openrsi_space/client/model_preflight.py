@@ -4,6 +4,7 @@ import json
 from openrsi_space.common import OpenRSIError
 from openrsi_space.compatibility import FUNDING_PROTOCOL
 from openrsi_space.contracts.accounting import model_prices
+from openrsi_space.contracts.model_cutoffs import validate_dev_eval_cap
 from openrsi_space.contracts.model_registry import remote_model
 from . import transport
 
@@ -16,6 +17,66 @@ def problem_catalog(base):
         return catalog
     except (ValueError, KeyError, TypeError):
         raise OpenRSIError('Cannot validate the evaluator problem catalog.') from None
+
+
+def track_entry(catalog, track_id):
+    """Resolve a unique track record from a fetched /public/problems catalog."""
+    from .evaluations import validate_track_id
+    validate_track_id(track_id)
+    raw_tracks = catalog.get('tracks', []) if isinstance(catalog, dict) else []
+    if not isinstance(raw_tracks, list):
+        raise OpenRSIError('Choose a unique track from /public/problems.')
+    tracks = [t for t in raw_tracks if isinstance(t, dict) and t.get('id') == track_id]
+    if len(tracks) != 1:
+        raise OpenRSIError('Choose a unique track from /public/problems.')
+    return tracks[0]
+
+
+def track_max_dev_evaluations(track_doc):
+    """Extract and validate an optional max_dev_evaluations cap from a track document."""
+    if not isinstance(track_doc, dict):
+        return None
+    run_limits = track_doc.get('run_limits')
+    if isinstance(run_limits, dict) and run_limits.get('max_dev_evaluations') is not None:
+        return validate_dev_eval_cap(run_limits['max_dev_evaluations'], 'run_limits.max_dev_evaluations')
+    return None
+
+
+def check_funded_package(
+    problem_id,
+    *,
+    release=None,
+    source_sha256=None,
+    tools_sha256=None,
+    track_id=None,
+    evaluation=None,
+    base=None,
+):
+    """Verify a local package against the hosted catalog, threading optional track_id."""
+    from . import evaluations
+
+    endpoint = transport.endpoint() if base is None else base
+    track_doc = None
+    if track_id is not None:
+        evaluations.validate_track_id(track_id)
+        catalog = problem_catalog(endpoint)
+        try:
+            hosted, tools_sha = evaluations._resolve_funded(catalog, problem_id, track_id, evaluation)
+        except (KeyError, TypeError, AttributeError):
+            raise OpenRSIError("Cannot validate the evaluator's problem catalog.") from None
+        track_doc = track_entry(catalog, track_id)
+        track_max_dev_evaluations(track_doc)
+    else:
+        hosted, tools_sha = evaluations.funded_package(
+            endpoint, problem_id, track_id=None, evaluation=evaluation
+        )
+    if hosted is None:
+        raise OpenRSIError('Select a unique platform-funded package from /public/problems.')
+    if ((release is not None and hosted.get('release') != release)
+            or (source_sha256 is not None and hosted.get('source_sha256') != source_sha256)
+            or (tools_sha256 is not None and tools_sha != tools_sha256)):
+        raise OpenRSIError('Local package or tools differ from the funded release. No local run started.')
+    return hosted, tools_sha, track_doc
 
 
 def check_bundled_problem(problem):

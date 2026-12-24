@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from openrsi_space.common import OpenRSIError, canonical
 
 from .paths import PROBLEM_DIRECTORIES
+from .resources import strip_internal_provenance
 
 CATALOG = PROBLEM_DIRECTORIES["ecdsa.fail"] / "knowledge-base/v1.json"
 CATALOGS = {"ecdsa-papers-v1": CATALOG}
@@ -115,11 +116,14 @@ def prepare_library(binding, destination, *, slug=None, release=None):
     for paper in catalog["papers"]:
         source = cached_paper(paper, cache)
         shutil.copyfile(source, destination / paper["file"])
-        papers.append({**paper, "url": "http://gateway:8080/task/files/" + paper["file"]})
+        public_paper = strip_internal_provenance(paper)
+        papers.append({**public_paper, "url": "http://gateway:8080/task/files/" + paper["file"]})
         attachments.append({"name": paper["file"], "sha256": paper["sha256"],
                             "bytes": paper["bytes"], "media_type": "application/pdf"})
-    # Attribution and original licenses travel with the raw, unmodified PDFs.
-    raw = canonical({**catalog, "papers": papers})
+    # Attribution and original licenses travel with the raw, unmodified PDFs,
+    # while operator-internal curation provenance is stripped from task files.
+    public_catalog = strip_internal_provenance(catalog)
+    raw = canonical({**public_catalog, "papers": papers})
     (destination / "knowledge-base.json").write_bytes(raw)
     attachments.append({"name": "knowledge-base.json", "sha256": hashlib.sha256(raw).hexdigest(),
                         "bytes": len(raw), "media_type": "application/json"})
@@ -128,7 +132,9 @@ def prepare_library(binding, destination, *, slug=None, release=None):
         from .resources import write_resource_catalog
         resources = [{**{k: v for k, v in paper.items() if k not in {"file", "url"}},
                       "filename": paper["file"], "kind": "paper"} for paper in papers]
-        metadata, generic_attachments = write_resource_catalog(destination, catalog, resources, slug, release)
+        metadata, generic_attachments = write_resource_catalog(
+            destination, public_catalog, resources, slug, release
+        )
         attachments = [attachments[-1], *generic_attachments]
     for path in destination.iterdir():
         path.chmod(0o644)
