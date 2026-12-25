@@ -11,6 +11,7 @@ Start with [Local setup](local-setup-and-testing.md) and read only your selected
 | Local access | `provider` ID | Credential input |
 | --- | --- | --- |
 | ChatGPT subscription with Codex | `openai-chatgpt` | `--codex-auth-file` ([setup](#local-chatgpt-subscription-setup)) |
+| OpenAI OAuth login for local problem packages | `openai-oauth` | `--openai-oauth LABEL` ([setup](#openai-oauth)) |
 | Claude subscription with Claude Code | `claude-subscription` | Saved Claude login automatically, or `--provider-access-file` ([setup](#claude-subscription-access)) |
 | Claude on AWS Bedrock (local-only) | `amazon-bedrock-claude` | `--provider-token-env AWS_BEARER_TOKEN_BEDROCK` ([setup](#claude-on-bedrock)) |
 | OpenAI on AWS Bedrock (local-only) | `amazon-bedrock-runtime` | `--provider-token-env AWS_BEARER_TOKEN_BEDROCK` (`us.openai.gpt-6-astra` via Responses) |
@@ -40,6 +41,23 @@ Before building or reading credentials, `openrsi-space local run` checks the sha
 Use `--provider amazon-bedrock-claude --model us.anthropic.claude-opus-5-5` with a Dungeness runtime that advertises `amazon-bedrock-claude`. Pass a Bedrock API key or host-generated short-term token via `--provider-token-env AWS_BEARER_TOKEN_BEDROCK` (or `--provider-access-file` for ensembles). AWS credentials stay local-only; remote verification uses funded `openrouter`.
 
 The route speaks native Anthropic Messages (including streaming and tool history) and shares the pinned Claude reference catalog for Opus 5/5.5, Sonnet/Haiku 5.5 and Fable 5/5.1/5.2; AWS governs account and regional availability. Evidence matching derives Bedrock's documented profile prefixes (`""`, `global.`, `us.`, `eu.`, `jp.`, `au.`) from known Claude 5+ IDs—for example, `anthropic.claude-opus-5-5`, `us.anthropic.claude-opus-5-5` and `global.anthropic.claude-opus-5-5` all map to `anthropic/claude-opus-5.5` with matching version and reasoning effort. Custom model ARNs and unknown endpoints cannot declare equivalence. These Claude aliases apply only to `amazon-bedrock-claude`; the OpenAI-compatible `amazon-bedrock-runtime` route keeps only its explicitly registered models (`us.openai.gpt-6-astra`). Identity derivation does not route network traffic: Dungeness pins the endpoint and protocol, and an older verifier remains unsupported until its advertised policy includes these aliases.
+
+## OpenAI OAuth
+
+This local route runs one Responses harness on GPT‑6.2 Sol using an OpenAI OAuth account login. It requires a local problem package and a Dungeness checkout that declares the `openai-oauth-v1` capability. Pass that checkout explicitly with `--dungeness`.
+
+```sh
+openrsi-space local login-openai --account personal
+openrsi-space local run ./my-harness --problem-dir ./my-problem \
+  --dungeness ./dungeness --provider openai-oauth --model gpt-6.2-sol \
+  --openai-oauth personal --budget 1
+```
+
+Use a distinct label for each OpenAI account or workspace. Sign-in requires a local browser. To reconnect an account, run the login command again with its existing label. OpenRSI stores account registrations under `~/.config/openrsi-space/openai-oauth/` with owner-only permissions and refreshes the selected account before a run when needed. The gateway receives only a short-lived bearer token and its expiry. Disconnect the app and review account limits in [OpenAI account usage settings](https://chatgpt.com/settings/usage). See the [OpenAI sign-in guide](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
+
+If Colima cannot mount the gateway credential file, set `TMPDIR` to an owner-only directory under a host path shared with the VM. Keep it outside the harness, problem package, and run output.
+
+Use the assigned Responses URL, model, and the per-run `OPENAI_API_KEY` injected by Dungeness; the gateway enforces one model request per run, one at a time. Send text messages with `stream: true` and `store: false`. Tools and stored conversations are excluded. Use `--prepare-only` to validate the package without reading a login or calling a model. These runs stay local and are ineligible as evidence for funded verification. The normalized credit limit uses reference prices. Calls use your OpenAI account plan allowance, and an in-flight response can exceed the credit limit. To remove local credentials, delete `~/.config/openrsi-space/openai-oauth/account-<LABEL>.json` (disconnecting the app in OpenAI account settings revokes server-side access). To repair file permissions, set `0700` on `~/.config/openrsi-space/openai-oauth/` and `0600` on each account file.
 
 ## Local ChatGPT subscription setup
 

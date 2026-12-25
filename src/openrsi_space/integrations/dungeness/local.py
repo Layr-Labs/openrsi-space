@@ -26,7 +26,7 @@ from openrsi_space.challenge.preparation import (
     runtime_model_concurrency, validate_runtime_override, write_yaml,
 )
 from openrsi_space.contracts.accounting import evaluation_models, pricing_schedule
-from openrsi_space.credentials import provider_environment
+from openrsi_space.credentials import OPENAI_OAUTH_PROVIDER, provider_environment
 from openrsi_space.job_control import cancellation_scope, check_cancelled, group_exists, signal_group
 
 
@@ -64,12 +64,14 @@ def credential_input(args, providers):
 
 
 @contextmanager
-def temporary_environment(access):
+def temporary_environment(access, *, outside=()):
     """Keep gateway-only access outside retained runs; never copy refresh tokens."""
     # tmpfs when available; otherwise the local OS private temporary directory.
     parent = '/dev/shm' if sys.platform.startswith('linux') and Path('/dev/shm').is_dir() else None
     with tempfile.TemporaryDirectory(prefix='openrsi-local-access-', dir=parent) as directory:
         root = Path(directory)
+        if any(root.resolve().is_relative_to(Path(path).resolve()) for path in outside):
+            raise OpenRSIError('Use a temporary directory outside package sources and retained runs.')
         root.chmod(0o700)
         environment = {key: os.environ[key] for key in
                        ('PATH', 'HOME', 'TMPDIR', 'USER', 'LOGNAME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'TERM')
@@ -417,6 +419,7 @@ def run(args, state):
         from openrsi_space.integrations.dungeness.local_package import run_cli
         return run_cli(args, state)
     for flag, attr in (
+        ('--openai-oauth', 'openai_oauth'),
         ('--interactive-evaluation', 'interactive_evaluation'),
         ('--openrsi-problems', 'openrsi_problems'),
         ('--gateway-image', 'gateway_image'),
@@ -434,6 +437,8 @@ def run(args, state):
     if getattr(args, 'no_token_limit', False):
         overrides['max_tokens'] = None
     evaluation = evaluation_config(Path(args.package) / 'evaluation.json', overrides, check_pricing=False)
+    if any(model['provider'] == OPENAI_OAUTH_PROVIDER for model in evaluation_models(evaluation)):
+        raise OpenRSIError('OpenAI OAuth local runs require --problem-dir and --openai-oauth LABEL.')
     from openrsi_space.credentials import require_active_models
     require_active_models(evaluation_models(evaluation))
     validate_credential_locations(args)
