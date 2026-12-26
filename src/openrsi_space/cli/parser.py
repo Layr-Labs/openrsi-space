@@ -155,6 +155,8 @@ def build_parser():
     remote_sub.add_parser('build-policy', help='Show hosted build dependency profiles and allowed hosts; no credentials required.')
     remote_limits = remote_sub.add_parser('limits', help='Read hosted source-size limits without credentials; optionally check a local package.')
     remote_limits.add_argument('package', nargs='?', type=Path, help='Optional harness directory to measure without uploading.')
+    recover = remote_sub.add_parser("recover", help="Look up a pending request without submitting or starting a run.")
+    recover.add_argument("request_id", help="Original request UUID in the saved pending request.")
     remote_submit = remote_sub.add_parser("submit", help="Upload harness source and queue one evaluation.")
     remote_submit.add_argument("package", help="Path to your harness source directory.")
     remote_submit.add_argument("--problem", metavar="ID",
