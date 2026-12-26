@@ -53,7 +53,29 @@ acceptance uncertain. Preparation failures may lack both `request_id` and
 
 If the CLI saved `session.json` in the original `--state` directory, use
 `remote status` or `remote wait` with the evaluation ID.
-Otherwise, preserve the pending request and use the original account, endpoint,
+If you still have the pending request, use the original account, endpoint and
+`--state` directory to look up acceptance without starting a run.
+
+```sh
+openrsi-space remote recover REQUEST_ID
+```
+
+The authenticated lookup sends only the request ID and a digest of the saved
+request. It never resubmits the source, model key or evidence. A match restores
+local polling state in `session.json`. Use `remote status` or `remote wait` with
+the returned evaluation ID. For a completed run, `wait` saves the validated
+`judgment.json` in the evaluation directory. Package runs have no Yukon
+receipt. Legacy runs also retain `verification.json` there, even if the
+original harness directory is gone. Use a client with `remote recover` to
+finish a restored session. Older clients expect the original harness path.
+If export fails after a downgrade, check the retained files before retrying
+`wait` with a current client. Do not resubmit to obtain a receipt.
+
+If lookup fails, including HTTP 404 on an older service, keep the request
+and ask the operator to check before resubmitting. If the same ID appears in
+both pending directories, keep both copies. Recovery stops before lookup.
+
+For a submission retry, use the original account, endpoint,
 `--state`, source and settings. The CLI checks saved operations before looking up
 the current package or track. While the request is pending, an exact retry of an
 accepted submission restores the session and returns the original ID even
@@ -64,9 +86,8 @@ check their request IDs.
 **A retry can spend money.** If the service never accepted the first request,
 repeating `remote submit` can start the run. After a terminal `remote wait` or
 `remote cancel` clears the pending request, the same command can create a new
-evaluation. If you only want to check acceptance, ask the operator to look up
-the original request ID. Use the `request_id` from the CLI error or from the
-matching JSON file in `<state>/remote/pending/` (older clients used
+evaluation. For lookup only, use `remote recover` with the `request_id` from
+the CLI error or the matching JSON file in `<state>/remote/pending/` (older clients used
 `<state>/yukon/pending/`). Share only the ID. Keep the file private and intact.
 If the operator confirms rejection, resolve the cause and get approval for
 any new spending before submitting with a separate `--state` directory.
@@ -133,8 +154,9 @@ result or finish Yukon publication, use the existing `EVALUATION_ID` instead):
    finish any candidate/receipt recovery or funding investigation first.
 2. Run `openrsi-space remote wait EVALUATION_ID` to finalize local state (a
    nonzero exit is expected for `failed`, `cancelled`, or `valid: false`;
-   validated `completed` runs save `judgment.json` and `verification.json` and
-   continue any authorized Yukon publication). Resolve any validation or
+   validated `completed` runs save `judgment.json`). Legacy runs also retain
+   `verification.json` and continue any authorized Yukon publication.
+   Resolve any validation or
    file-write error rather than deleting pending files manually.
 3. Check `openrsi-space remote funding` for available allowance and confirm your
    source/settings have qualifying local evidence (an infrastructure failure on

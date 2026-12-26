@@ -199,6 +199,65 @@ class RemoteClient:
         legacy = self.state / "yukon/pending" / name
         return legacy if legacy.is_file() else self.state / "remote/pending" / name
 
+    def _saved_operation(self, key):
+        if not transport.safe_uuid(key):
+            raise OpenRSIError("Expected a canonical request UUID.")
+        matches = []
+        for folder in (self.state / "remote/pending", self.state / "yukon/pending"):
+            for path in folder.glob("*.json"):
+                if path.is_symlink() or not path.is_file() or not re.fullmatch("[a-f0-9]{64}", path.stem):
+                    continue
+                try:
+                    request = read_json(path)
+                except (OSError, ValueError, RecursionError):
+                    continue
+                if isinstance(request, dict) and request.get("request_id") == key:
+                    body = {k: v for k, v in request.items() if k != "request_id"}
+                    if path.stem == digest({"base": self.base, "body": body}):
+                        matches.append((path, request))
+        if not matches:
+            raise OpenRSIError("No saved request for this ID and evaluator. Check the original --state.")
+        if len(matches) > 1:
+            raise OpenRSIError("Multiple saved requests for this ID. Keep all copies and contact the operator.")
+        return matches[0]
+
+    def recover(self, key):
+        """Restore polling state from a positive lookup. Never retry admission on a miss."""
+        pending, request = self._saved_operation(key)
+        with request_lock(pending):
+            proof = {"request_id": key, "request_digest": digest(request)}
+            try:
+                if pending.is_symlink() or not pending.is_file() or digest(read_json(pending)) != proof["request_digest"]:
+                    raise ValueError
+            except (OSError, ValueError, RecursionError):
+                raise OpenRSIError("Pending request changed during recovery.") from None
+            try:
+                response = transport.solver_fetch(self.base, "/evaluations/resolve", self.bearer,
+                                                  document=proof, limit=4096)
+            except transport.HTTPFailure as error:
+                if error.status == 409:
+                    raise OpenRSIError("The saved request differs from the accepted operation. "
+                                       "Keep the file and contact the operator before resubmitting.") from None
+                raise OpenRSIError(f"Lookup inconclusive (HTTP {error.status}). Check the evaluator and account. "
+                                   "Keep the saved request and check with the operator before resubmitting.") from None
+            except OSError:
+                raise OpenRSIError("Lookup inconclusive. Keep the saved request and retry recovery.") from None
+            try:
+                reply = json.loads(response)
+            except (ValueError, RecursionError):
+                raise OpenRSIError("Invalid operation lookup response.") from None
+            if not isinstance(reply, dict) or any(reply.get(k) != v for k, v in proof.items()):
+                raise OpenRSIError("Evaluator did not confirm this saved request.")
+            identity = evaluation_id(reply.get("evaluation_id"))
+            path = self.folder(identity) / "session.json"
+            if path.exists():
+                session = self.session(identity)
+                if digest(session.get("request")) != proof["request_digest"]:
+                    raise OpenRSIError("Existing evaluation session belongs to a different request.")
+            else:
+                private_json(path, {"base": self.base, "request": request})
+        return {"evaluation_id": identity, "request_id": key}
+
     def submit(self, submission: Path, *, judge=None, model_token=None, evaluation_overrides=None,
                execution=None, publication=None, problem_release=None, track_id=None,
                local_check=None, auto_publication=None, package_problem=None, pending_legacy=None, _quote_retry=False):
@@ -483,6 +542,12 @@ class RemoteClient:
 
     def export_reference(self, identity, submission=None):
         session = self.session(identity)
+        if submission is None and ("submission" not in session or not Path(session["submission"]).exists()):
+            # Recovery may have only the private evaluation directory. Never guess an export path.
+            retained = self.folder(identity) / "verification.json"
+            if not retained.is_file():
+                raise OpenRSIError("No retained verification reference. Run remote wait with the evaluation ID.")
+            return retained
         submission = Path(submission).resolve() if submission is not None else Path(session["submission"])
         snapshot, _ = source_snapshot(submission, session.get("execution"))
         if (snapshot["version"] != session["request"]["source"]["digest"]

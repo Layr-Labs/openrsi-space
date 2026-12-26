@@ -127,6 +127,9 @@ def remote_command(args, state):
         return
     from openrsi_space.client.evaluations import RemoteClient
     client = RemoteClient(state)
+    if args.operation == "recover":
+        print(json.dumps(client.recover(args.request_id), indent=2))
+        return
     if args.operation == 'publication':
         from openrsi_space.client.yukon_publication import status
         value = status(client, args.id, retry=args.retry)
