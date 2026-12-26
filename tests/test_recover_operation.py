@@ -110,6 +110,35 @@ class RecoverOperationTests(unittest.TestCase):
                     self.client.recover(self.key)
             self.assertEqual(before, path.read_bytes())
 
+    def test_existing_session_must_belong_to_the_same_endpoint(self):
+        pending = self.save()
+        path = self.client.folder(self.identity) / "session.json"
+        write_json(path, {"base": "https://other.example.test", "request": self.request})
+        before = path.read_bytes()
+        with self.assertRaisesRegex(OpenRSIError, "endpoint"):
+            self.client.recover(self.key)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertTrue(pending.exists())
+
+    def test_reference_requires_a_valid_export_path_or_a_private_retained_file(self):
+        folder = self.client.folder(self.identity)
+        session = {"base": self.client.base, "request": self.request}
+        reference = folder / "verification.json"
+        write_json(reference, {"evaluation_id": self.identity})
+        with patch("openrsi_space.client.evaluations.source_snapshot") as snapshot:
+            for invalid in (None, "", 42):
+                write_json(folder / "session.json", {**session, "submission": invalid})
+                with self.subTest(path=invalid), self.assertRaises(OpenRSIError):
+                    self.client.export_reference(self.identity)
+            snapshot.assert_not_called()
+        write_json(folder / "session.json", {**session, "submission": str(self.state / "moved")})
+        self.assertEqual(self.client.export_reference(self.identity), reference)
+        write_json(folder / "session.json", session)
+        reference.rename(folder / "other.json")
+        reference.symlink_to("other.json")
+        with self.assertRaises(OpenRSIError):
+            self.client.export_reference(self.identity)
+
     def test_recovered_package_wait_saves_only_the_judgment(self):
         problem = {
             "adapter": "openrsi-problem-v1",

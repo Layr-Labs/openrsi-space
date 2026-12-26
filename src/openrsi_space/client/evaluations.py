@@ -542,20 +542,28 @@ class RemoteClient:
 
     def export_reference(self, identity, submission=None):
         session = self.session(identity)
-        if submission is None and ("submission" not in session or not Path(session["submission"]).exists()):
+        retained = self.folder(identity) / "verification.json"
+        if retained.is_symlink() or not retained.is_file():
+            raise OpenRSIError("No retained verification reference. Run remote wait with the evaluation ID.")
+        if submission is None:
             # Recovery may have only the private evaluation directory. Never guess an export path.
-            retained = self.folder(identity) / "verification.json"
-            if not retained.is_file():
-                raise OpenRSIError("No retained verification reference. Run remote wait with the evaluation ID.")
-            return retained
-        submission = Path(submission).resolve() if submission is not None else Path(session["submission"])
+            if "submission" not in session:
+                return retained
+            saved = session["submission"]
+            if not isinstance(saved, str) or not saved:
+                raise OpenRSIError("Invalid submission path in the saved evaluation.")
+            submission = Path(saved)
+            if not submission.exists():
+                return retained
+        else:
+            submission = Path(submission).resolve()
         snapshot, _ = source_snapshot(submission, session.get("execution"))
         if (snapshot["version"] != session["request"]["source"]["digest"]
                 or evaluation_config(submission / "evaluation.json", session.get("evaluation_overrides"),
                                      pricing=session["request"]["pricing"])
                 != session["request"]["evaluation"]):
             raise OpenRSIError("Submission changed during evaluation; its original result is retained in remote state.")
-        reference = read_json(self.folder(identity) / "verification.json")
+        reference = read_json(retained)
         write_json(submission / "verification.json", reference)
         return submission / "verification.json"
 
