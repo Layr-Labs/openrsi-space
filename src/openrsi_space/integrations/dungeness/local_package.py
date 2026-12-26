@@ -19,6 +19,7 @@ from openrsi_space.challenge.preparation import merge_runtime_resources, validat
 from openrsi_space.common import OpenRSIError, canonical, now, read_json, write_json
 from openrsi_space.contracts.accounting import evaluation_models, pricing_schedule
 from openrsi_space.contracts.harness import IMAGE_RE as IMAGE_ID_RE, SOURCE_EXCLUDES, validate_execution
+from openrsi_space.contracts.model_cutoffs import DEFAULT_DEV_EVAL_CAP, validate_dev_eval_cap
 from openrsi_space.harnesses import executable
 from openrsi_space.integrations.dungeness import diagnostics, local as legacy_local, managed_runtime
 from openrsi_space.integrations.dungeness.runtime_contract import require_capabilities
@@ -28,6 +29,7 @@ from openrsi_space.source_snapshot import capture, digest_captured_files
 PACKAGE_RUNNER_CAPABILITY = "package-runner-v1"
 PACKAGE_INTERACTIVE_CAPABILITY = "package-interactive-eval-v1"
 SYSTEM_OVERHEAD_MIB = 2048
+DEFAULT_INTERACTIVE_SUBMISSIONS_LIMIT = DEFAULT_DEV_EVAL_CAP
 
 _GATEWAY_IGNORED = {".git", ".venv", "__pycache__", ".DS_Store"}
 _ARCH_ALIASES = {"arm64": "arm64", "aarch64": "arm64", "linux/arm64": "arm64",
@@ -134,10 +136,14 @@ def load_problem_metadata(problem_dir: Path, tools_root: Path) -> tuple[dict, di
         raise OpenRSIError(f"Invalid problem package at {problem_path}: {error}") from error
 
 
-def resolve_package_limits(env: dict, *, runtime_override: dict | None = None) -> dict:
+def resolve_package_limits(
+    env: dict, *, runtime_override: dict | None = None, run_limits: dict | None = None,
+) -> dict:
     """Resolve declared problem limits and optional runtime overrides verbatim (no clamping)."""
     if runtime_override is not None:
         runtime_override = validate_runtime_override(runtime_override)
+    if run_limits is not None and not isinstance(run_limits, dict):
+        raise OpenRSIError("run_limits must be an object.")
     limits, protected = env["limits"], env.get("protected_stages") or {}
     h = limits["harness"]
     workspace: dict[str, int] = {
@@ -155,10 +161,22 @@ def resolve_package_limits(env: dict, *, runtime_override: dict | None = None) -
         slot_cpus = max(limits["candidate"]["cpus"], limits["scorer"]["cpus"])
     eval_cfg = merged.get("evaluation") if isinstance(merged.get("evaluation"), dict) else {}
     eval_timeout = limits["candidate"]["timeout_seconds"] + limits["scorer"]["timeout_seconds"]
+    env_run_limits = env.get("run_limits") if isinstance(env.get("run_limits"), dict) else {}
+    raw_dev_cap = (
+        run_limits["max_dev_evaluations"]
+        if isinstance(run_limits, dict) and run_limits.get("max_dev_evaluations") is not None
+        else env_run_limits.get("max_dev_evaluations")
+    )
+    submissions_limit = (
+        validate_dev_eval_cap(raw_dev_cap, "run_limits.max_dev_evaluations")
+        if raw_dev_cap is not None
+        else DEFAULT_INTERACTIVE_SUBMISSIONS_LIMIT
+    )
     return {
         "resources": {"workspace": workspace, "evaluator_slot": {"cpus": slot_cpus, "memory_mib": slot_mem}, "system_overhead_mib": SYSTEM_OVERHEAD_MIB},
         "final_evaluation_timeout_seconds": eval_timeout,
         "interactive_timeout_seconds": eval_timeout,
+        "interactive_submissions_limit": submissions_limit,
         "max_parallel_evaluations": eval_cfg.get("max_parallel_evaluations", 1),
         "max_parallel_model_requests": eval_cfg.get("max_parallel_model_requests", 4),
     }
@@ -357,11 +375,17 @@ def build_package_spec(
     harness_dir: Path, harness_image: str, harness_entrypoint: list[str] | None,
     env: dict, output_dir: Path, max_seconds: int, max_model_credits: int | float,
     max_model_tokens: int | None = None, interactive_evaluation: bool = False,
+    interactive_submissions_limit: int | None = None, run_limits: dict | None = None,
     runtime_override: dict | None = None, model_access: dict | None = None,
     final_scorer_env: dict[str, str] | None = None,
 ) -> dict:
     """Build the frozen `dungeness run-package` v1 spec JSON without rewriting limits."""
-    resolved = resolve_package_limits(env, runtime_override=runtime_override)
+    resolved = resolve_package_limits(env, runtime_override=runtime_override, run_limits=run_limits)
+    submissions_limit = (
+        validate_dev_eval_cap(interactive_submissions_limit, "run_limits.max_dev_evaluations")
+        if interactive_submissions_limit is not None
+        else resolved["interactive_submissions_limit"]
+    )
     access_block = {**_DEFAULT_MODEL_ACCESS, "max_parallel_requests": resolved["max_parallel_model_requests"], **(model_access or {})}
     access_block["allowed_models"] = list(access_block["allowed_models"] or [])
     access_block["openrouter_inference_only"] = bool(access_block["openrouter_inference_only"])
@@ -389,7 +413,7 @@ def build_package_spec(
         "interactive_evaluation": {
             "enabled": bool(interactive_evaluation), "mode": "score",
             "max_parallel": resolved["max_parallel_evaluations"], "max_waiters": 16,
-            "submissions_limit": 200, "timeout_seconds": resolved["interactive_timeout_seconds"],
+            "submissions_limit": submissions_limit, "timeout_seconds": resolved["interactive_timeout_seconds"],
             "max_source_bytes": 32 * 1024 * 1024,
         },
         "model_access": access_block, "final_scorer_env": dict(final_scorer_env or {}),
@@ -523,21 +547,74 @@ def run_cli(args, state: Path) -> int:
     tools_root = resolve_tools_root(problem_dir, getattr(args, "openrsi_problems", None))
     definition, env, src_hash, tls_hash, tools = load_problem_metadata(problem_dir, tools_root)
     offline, evaluation, models, eval_summary, max_seconds, max_credits, max_tokens = _resolve_cli_evaluation(args, harness_path, env)
-    runtime_override = legacy_local.resolve_local_runtime_override(
-        {"id": definition["id"], "release": definition["release"]}, evaluation,
-        track_file=getattr(args, "track_file", None), runtime_file=getattr(args, "runtime_file", None),
-    )
+    track_id = getattr(args, "track", None)
+    if track_id is not None:
+        from openrsi_space.client.evaluations import validate_track_id
+        validate_track_id(track_id)
+
+    local_only = bool(getattr(args, "local_only", False))
+    track_file = getattr(args, "track_file", None)
+    runtime_file = getattr(args, "runtime_file", None)
+    if track_file is not None and runtime_file is not None:
+        raise OpenRSIError("Use either --track-file or --runtime-file, not both.")
+    if track_id is not None and track_file is None and (offline or local_only):
+        raise OpenRSIError(
+            "--track requires hosted catalog verification; pass --track-file for --offline or --local-only runs."
+        )
+
+    local_run_limits: dict | None = None
+    verified_track_id: str | None = None
+    if track_file is not None:
+        track_settings = legacy_local.load_track_document(
+            Path(track_file), {"id": definition["id"], "release": definition["release"]}, evaluation=evaluation,
+        )
+        if track_id is not None and "id" in track_settings and track_settings["id"] is not None:
+            file_track_id = track_settings["id"]
+            if not isinstance(file_track_id, str) or not file_track_id.strip():
+                raise OpenRSIError("Track file id must be a non-empty string.")
+            if file_track_id != track_id:
+                raise OpenRSIError(f"--track {track_id!r} does not match track file id {file_track_id!r}.")
+            verified_track_id = track_id
+        runtime_override = track_settings["runtime"]
+        local_run_limits = track_settings["run_limits"]
+    else:
+        runtime_override = legacy_local.resolve_local_runtime_override(
+            {"id": definition["id"], "release": definition["release"]}, evaluation, runtime_file=runtime_file,
+        )
+
+    max_dev_evaluations: int | None = None
+    if isinstance(local_run_limits, dict) and "max_dev_evaluations" in local_run_limits:
+        max_dev_evaluations = local_run_limits["max_dev_evaluations"]
 
     pricing = None
     if not offline:
         pricing = read_json(Path(args.pricing)) if getattr(args, "pricing", None) else pricing_schedule()
-        if not prepare_only and not getattr(args, "local_only", False):
-            from openrsi_space.client import model_preflight, transport
-            from openrsi_space.client.evaluations import funded_package
-            hosted, tools_sha = funded_package(transport.endpoint(), definition["id"])
-            if (hosted["release"], hosted["source_sha256"], tools_sha) != (definition["release"], src_hash, tls_hash):
-                raise OpenRSIError("Local package or tools differ from the funded release. No local run started.")
-            model_preflight.check(models, pricing)
+        run_funded_preflight = not local_only and (
+            not prepare_only or (track_id is not None and track_file is None)
+        )
+        if run_funded_preflight:
+            from openrsi_space.client import model_preflight
+            _, _, hosted_track = model_preflight.check_funded_package(
+                definition["id"],
+                release=definition["release"],
+                source_sha256=src_hash,
+                tools_sha256=tls_hash,
+                track_id=track_id,
+                evaluation=evaluation,
+            )
+            if track_id is not None:
+                verified_track_id = track_id
+            hosted_cap = model_preflight.track_max_dev_evaluations(hosted_track)
+            if hosted_cap is not None:
+                if max_dev_evaluations is None:
+                    max_dev_evaluations = hosted_cap
+                elif max_dev_evaluations > hosted_cap:
+                    raise OpenRSIError(
+                        f"Track {track_id} permits at most {hosted_cap} dev evaluations "
+                        f"(requested {max_dev_evaluations})."
+                    )
+            if not prepare_only:
+                model_preflight.check(models, pricing)
 
     dungeness_root = managed_runtime.resolve(getattr(args, "dungeness", None))
     require_package_capabilities(dungeness_root, interactive=interactive)
@@ -590,7 +667,8 @@ def run_cli(args, state: Path) -> int:
             gateway_image=gateway_image, architecture=architecture, harness_dir=folder / "inputs/harness",
             harness_image=harness_image, harness_entrypoint=harness_entrypoint, env=env, output_dir=output_dir,
             max_seconds=max_seconds, max_model_credits=max_credits, max_model_tokens=max_tokens,
-            interactive_evaluation=interactive, runtime_override=runtime_override, model_access=model_access,
+            interactive_evaluation=interactive, interactive_submissions_limit=max_dev_evaluations,
+            runtime_override=runtime_override, model_access=model_access,
         )
         for key in ("provider_env", "credentials_file", "codex_auth_file"):
             spec["model_access"][key] = None
@@ -608,6 +686,7 @@ def run_cli(args, state: Path) -> int:
             "evaluation": eval_summary, "interactive_evaluation": interactive,
             "spec_path": str(spec_path), "record_path": str(output_dir / "record.json"),
             "result_path": str(output_dir / "result.json"), "output": str(output_dir), "artifacts": str(folder),
+            **({"track_id": verified_track_id} if verified_track_id is not None else {}),
             **({"runtime_override": runtime_override} if runtime_override is not None else {}),
         }
         write_json(run_json_path, metadata)

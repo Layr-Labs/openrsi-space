@@ -6,6 +6,35 @@ from openrsi_space.common import OpenRSIError, canonical
 
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
 MEDIA_TYPE = r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*"
+INTERNAL_PROVENANCE_KEYS = frozenset({
+    "provenance",
+    "selection_provenance",
+    "curated_at",
+    "curator",
+    "curation_notes",
+    "source_collection",
+    "required_paper",
+    "previous_collection",
+    "previous_catalog_sha256",
+    "origin",
+})
+
+
+def _strip_provenance_value(value):
+    if isinstance(value, dict):
+        return {
+            key: _strip_provenance_value(item)
+            for key, item in value.items()
+            if key not in INTERNAL_PROVENANCE_KEYS
+        }
+    if isinstance(value, list):
+        return [_strip_provenance_value(item) for item in value]
+    return value
+
+
+def strip_internal_provenance(document: dict) -> dict:
+    """Recursively remove operator-internal provenance fields before publishing task-visible JSON."""
+    return _strip_provenance_value(document)
 
 
 def write_resource_catalog(destination, library, resources, slug, release):
@@ -34,12 +63,16 @@ def write_resource_catalog(destination, library, resources, slug, release):
             if hashlib.file_digest(source, "sha256").hexdigest() != resource.get("sha256"):
                 raise OpenRSIError("Knowledge-base resource digest mismatch.")
         paths = [f"{prefix}/resources/{identity}", f"/{slug}/resources/{identity}"]
-        entries.append({**resource, "url": "http://gateway:8080" + paths[0]})
+        public_resource = strip_internal_provenance(resource)
+        entries.append({**public_resource, "url": "http://gateway:8080" + paths[0]})
         attachments.append({"name": name, "resource_id": identity, "paths": paths,
                             **{key: resource[key] for key in ("bytes", "sha256", "media_type")}})
         ids.add(identity)
         names.add(name)
-    metadata = {key: value for key, value in library.items() if key not in {"papers", "resources", "count"}}
+    metadata = {
+        key: value for key, value in strip_internal_provenance(library).items()
+        if key not in {"papers", "resources", "count"}
+    }
     raw = canonical({**metadata, "schema_version": 1, "id": library["id"], "title": library.get("title", library["id"]),
                      "release": release, "count": len(entries), "resources": entries})
     (destination / "resources.json").write_bytes(raw)

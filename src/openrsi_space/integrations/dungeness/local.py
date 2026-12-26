@@ -120,13 +120,17 @@ def load_runtime_file(path: Path) -> dict:
     return validate_runtime_override(raw)
 
 
-def load_track_file(path: Path, selected: dict, evaluation: dict | None = None) -> dict | None:
-    """Load a track.json file, validate problem binding and run_limits, and return its runtime override."""
+def load_track_document(path: Path, selected: dict, evaluation: dict | None = None) -> dict:
+    """Load and validate a track.json file, returning its normalized settings."""
+    from openrsi_space.contracts.model_cutoffs import validate_dev_eval_cap
+
     document = _read_json_file(path, 'track file')
-    if 'schema_version' in document and document['schema_version'] != 1:
+    if 'schema_version' in document and (type(document['schema_version']) is not int or document['schema_version'] != 1):
         raise OpenRSIError('Track file must have schema_version 1.')
     if 'kind' in document and document['kind'] != 'research-track':
         raise OpenRSIError('Track file must have kind "research-track".')
+    if 'id' in document and (not isinstance(document['id'], str) or not document['id'].strip()):
+        raise OpenRSIError('Track file id must be a non-empty string.')
     problem = document.get('problem')
     if problem is not None:
         if not isinstance(problem, dict):
@@ -142,12 +146,16 @@ def load_track_file(path: Path, selected: dict, evaluation: dict | None = None) 
                 f"Track file binds problem release {bound_release!r}, which does not match selected release {selected['release']!r}."
             )
     run_limits = document.get('run_limits')
+    normalized_limits: dict | None = None
     if run_limits is not None:
         if not isinstance(run_limits, dict):
             raise OpenRSIError('Track file run_limits must be an object.')
+        normalized_limits = {}
         max_seconds = run_limits.get('max_seconds')
-        if max_seconds is not None and (type(max_seconds) is not int or max_seconds < 1):
-            raise OpenRSIError('Track file run_limits.max_seconds must be a positive integer.')
+        if max_seconds is not None:
+            if type(max_seconds) is not int or max_seconds < 1:
+                raise OpenRSIError('Track file run_limits.max_seconds must be a positive integer.')
+            normalized_limits['max_seconds'] = max_seconds
         max_credits = run_limits.get('max_model_credits')
         if max_credits is not None:
             try:
@@ -156,6 +164,16 @@ def load_track_file(path: Path, selected: dict, evaluation: dict | None = None) 
                 raise OpenRSIError('Track file run_limits.max_model_credits must be a positive finite number.') from None
             if max_credits <= 0:
                 raise OpenRSIError('Track file run_limits.max_model_credits must be a positive finite number.')
+            normalized_limits['max_model_credits'] = max_credits
+        if 'max_model_tokens' in run_limits:
+            max_tokens = run_limits['max_model_tokens']
+            if max_tokens is not None and (type(max_tokens) is not int or max_tokens < 1):
+                raise OpenRSIError('Track file run_limits.max_model_tokens must be null or a positive integer.')
+            normalized_limits['max_model_tokens'] = max_tokens
+        if 'max_dev_evaluations' in run_limits and run_limits['max_dev_evaluations'] is not None:
+            normalized_limits['max_dev_evaluations'] = validate_dev_eval_cap(
+                run_limits['max_dev_evaluations'], 'Track file run_limits.max_dev_evaluations'
+            )
         if evaluation is not None:
             track_label = document.get('id') or str(path)
             warnings = []
@@ -173,7 +191,16 @@ def load_track_file(path: Path, selected: dict, evaluation: dict | None = None) 
                     file=sys.stderr, flush=True,
                 )
     runtime = document.get('runtime')
-    return validate_runtime_override(runtime) if runtime is not None else None
+    return {
+        'id': document.get('id'),
+        'run_limits': normalized_limits,
+        'runtime': validate_runtime_override(runtime) if runtime is not None else None,
+    }
+
+
+def load_track_file(path: Path, selected: dict, evaluation: dict | None = None) -> dict | None:
+    """Load a track.json file, validate problem binding and run_limits, and return its runtime override."""
+    return load_track_document(path, selected, evaluation=evaluation)['runtime']
 
 
 def resolve_local_runtime_override(selected: dict, evaluation: dict | None = None, *,
@@ -417,6 +444,7 @@ def run(args, state):
         from openrsi_space.integrations.dungeness.local_package import run_cli
         return run_cli(args, state)
     for flag, attr in (
+        ('--track', 'track'),
         ('--interactive-evaluation', 'interactive_evaluation'),
         ('--openrsi-problems', 'openrsi_problems'),
         ('--gateway-image', 'gateway_image'),

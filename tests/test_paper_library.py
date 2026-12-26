@@ -44,6 +44,17 @@ class PaperLibraryTests(unittest.TestCase):
             self.assertEqual(metadata["count"], 8)
             self.assertEqual(metadata["url"], "http://gateway:8080/ecdsa-fail/v1/knowledge-base")
             files = load_files(canonical({"attachments": entries}), root / "files")
+            kb_doc = json.loads((root / "files/knowledge-base.json").read_text())
+            res_doc = json.loads((root / "files/resources.json").read_text())
+            for hidden in ("provenance", "selection_provenance", "curated_at", "curator", "curation_notes",
+                           "source_collection", "required_paper", "previous_collection",
+                           "previous_catalog_sha256", "origin"):
+                self.assertNotIn(hidden, kb_doc)
+                self.assertNotIn(hidden, res_doc)
+                self.assertTrue(all(hidden not in p for p in kb_doc["papers"]))
+                self.assertTrue(all(hidden not in r for r in res_doc["resources"]))
+            self.assertEqual(kb_doc["rights_notice"], catalog["rights_notice"])
+            self.assertEqual(res_doc["rights_notice"], catalog["rights_notice"])
             for paper in catalog["papers"]:
                 self.assertIn(paper["license_url"], {
                     "https://creativecommons.org/licenses/by/4.0/",
