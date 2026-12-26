@@ -51,12 +51,25 @@ whereas a timeout or dropped connection during `POST /evaluations` leaves
 acceptance uncertain. Preparation failures may lack both `request_id` and
 `evaluation_id`; report the timestamp and any correlation/edge IDs.
 
-If the service retired the problem after you submitted, repeat the original
-command with the same account, endpoint, source and settings. The CLI checks
-saved operations before looking up the current package or track. An exact
-retry of an accepted request returns the original ID, even for a failed or
-cancelled evaluation. If multiple saved operations match, keep them intact
-and check the existing IDs before you try again.
+If the CLI saved `session.json` in the original `--state` directory, use
+`remote status` or `remote wait` with the evaluation ID.
+Otherwise, preserve the pending request and use the original account, endpoint,
+`--state`, source and settings. The CLI checks saved operations before looking up
+the current package or track. While the request is pending, an exact retry of an
+accepted submission restores the session and returns the original ID even
+after the problem retires.
+If several saved operations match, keep them intact and ask the operator to
+check their request IDs.
+
+**A retry can spend money.** If the service never accepted the first request,
+repeating `remote submit` can start the run. After a terminal `remote wait` or
+`remote cancel` clears the pending request, the same command can create a new
+evaluation. If you only want to check acceptance, ask the operator to look up
+the original request ID. Use the `request_id` from the CLI error or from the
+matching JSON file in `<state>/remote/pending/` (older clients used
+`<state>/yukon/pending/`). Share only the ID. Keep the file private and intact.
+If the operator confirms rejection, resolve the cause and get approval for
+any new spending before submitting with a separate `--state` directory.
 
 | Symptom | Next action | Expected result / escalation |
 | --- | --- | --- |
@@ -64,10 +77,12 @@ and check the existing IDs before you try again.
 | Local build, model access, or runtime failed | Inspect `run.json` and referenced files using [local outcomes and diagnostics](local-setup-and-testing.md#local-outcomes-and-diagnostics). | Fix the local error. An ended failed/cancelled run with complete settled exchanges can still qualify as evidence. |
 | Evidence upload failed | Inspect `<state>/remote/diagnostics/upload-UUID.json` (`operation: local_evidence_upload`, `request_id: null`) and fix the size (192 MiB / 6,000 events / 1,000 calls), privacy, or service error. | Evidence upload creates no evaluation; keep the original local run and retry without rerunning local inference. |
 | HTTP 401 / missing login | Restore the same owner's Yukon login or `YUKON_API_TOKEN` ([authentication handoff](solver-guide.md#yukon-authentication-when-needed)) and retry. | The client already retries once after renewing `POST /auth/yukon`. Persistent 401s need operator help; model API keys never replace Yukon auth. |
+| HTTP 403 with `local_evidence_required` on retry | Keep the original run and pending request. Ask the operator to confirm acceptance using the request ID. | Retrying reuses the saved reference. Passing `--local-run` again does not refresh expired evidence on a pending request. |
 | HTTP 403 | Verify the owner account, `OPENRSI_EVALUATOR_URL`, and board against [Quickstart](solver-guide.md), then inspect `code`. | Escalate with IDs if access or enrollment (`funding_not_enrolled`, `funding_identity_conflict`) remains denied. |
 | TLS/certificate failure or refused redirect | Check `OPENRSI_EVALUATOR_URL` and trust store using [HTTPS guidance](maintainers/remote-api.md#authentication-and-model-access). | Credentials were not sent and the saved request remains resumable; never disable TLS verification or switch deployments to recover an existing run. |
 | HTTP 429 | Read `code`, `scope` (`account` or `global`), `limit`, `current`, `requested`, and `retry_after_seconds`. Wait the indicated interval and retry the saved request, or follow an already-active evaluation ID. | Distinguishes `account_concurrency`, `global_capacity`, `submission_rate_limit`, `daily_quota`, `local_evidence_rate_limit`, and `funding_allowance_exhausted` (microcredits: `1,000,000` = $1; `scope=global` is separate from your account allowance). |
-| HTTP 5xx, timeout, or lost connection during submit | Keep `--state` and inputs unchanged and re-run the exact `remote submit` command to replay the saved request in `<state>/remote/pending/` ([operation identity](submission-states.md#current-identifiers-and-safe-retries)). | Recovers the existing evaluation idempotently (skipping the local balance preflight if a hold already exists). Escalate with `request_id` / `correlation_id` if retries keep failing. |
+| HTTP 410 during retry | If the CLI confirms the saved quote expired before acceptance, review the current contract and spending cap before submitting again. | A generic 410 cannot establish rejection. Preserve the request and check with the operator. |
+| HTTP 5xx, timeout, or lost connection during submit | If the original spend is still authorized, keep `--state` and inputs unchanged and repeat the exact `remote submit` command with the same account ([operation identity](submission-states.md#current-identifiers-and-safe-retries)). | An accepted pending request recovers its existing ID. If acceptance remains unclear, escalate with `request_id` or `correlation_id`. |
 
 ## I received HTTP 400 without an evaluation ID. Was anything run?
 
